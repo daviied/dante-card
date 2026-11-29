@@ -110,13 +110,16 @@ fn usb_spec(cfg: &Config) -> Option<Spec> {
         return None;
     }
     let ep = Endpoint { pcm: u.device.clone(), usb_card: true, gate: None, period: 64, periods: 3, lead_ms: 0.0, bursty: false };
+    // USB capture arrives in bursts of several 1 ms packets: a 4 ms buffer overran every few
+    // seconds on a C-Media card. Recording latency matters less than playback latency.
+    let input = Endpoint { period: 128, periods: 4, ..ep.clone() };
     Some(Spec {
         key: "usb".into(),
         label: "USB audio card".into(),
         kind: "usb_audio",
         dante: dante_config(cfg, &u.name, "USB audio card", PID_USB_AUDIO, u.channels, u.channels),
-        output: Some(ep.clone()),
-        input: Some(ep),
+        output: Some(ep),
+        input: Some(input),
         mixer: false,
         level_db: 0.0,
     })
