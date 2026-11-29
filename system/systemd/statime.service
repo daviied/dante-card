@@ -12,6 +12,8 @@ RestartSec=2
 CPUSchedulingPolicy=fifo
 CPUSchedulingPriority=60
 CPUAffinity=0-2
+# While this Pi leads, Statime logs every follower's delay request (several per second).
+LogFilterPatterns=~got DelayReq
 
 [Install]
 WantedBy=multi-user.target
