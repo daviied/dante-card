@@ -22,4 +22,8 @@ Raspberry Pi 5 as a Dante card for the Behringer X32 (X-USB).
 - Audio engine: native systemd services on the Pi (real-time core).
 - Web UI + Dante Controller: Docker container `ghcr.io/daviied/dante-card`.
 
+Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+
+License: GPL-3.0-or-later (Inferno is GPL/AGPL).
+
 Status: in development.
