@@ -16,6 +16,8 @@ pub struct Config {
     pub usb_audio: UsbAudio,
     pub spotify: Spotify,
     pub mixer: Mixer,
+    /// A USB MIDI controller for the mixer.
+    pub mixer_midi: MixerMidi,
     pub bluetooth: Bluetooth,
     pub midi: Midi,
 }
@@ -55,6 +57,7 @@ impl Config {
             i.gain_db = clamp_db(i.gain_db);
         }
         m.master_db = clamp_db(m.master_db);
+        self.mixer_midi.map.retain(|e| mixer_target(&e.target).is_some() && e.channel < 16 && e.number < 128);
         let c = &mut self.clock;
         fix(c.hold_s > 120, "clock.hold_s -> 10", &mut || c.hold_s = 10);
         for name in [&mut self.bridge.name, &mut self.usb_audio.name, &mut self.spotify.name, &mut self.mixer.name] {
@@ -79,7 +82,7 @@ impl Config {
     }
 }
 
-pub const MIXER_INPUTS: usize = 4;
+pub const MIXER_INPUTS: usize = 8;
 pub const MIN_DB: f64 = -90.0;
 pub const MAX_DB: f64 = 12.0;
 
@@ -254,6 +257,58 @@ impl Default for Mixer {
     }
 }
 
+/// "1".."8" is a mixer input (Some), "master" the master (None).
+pub fn mixer_target(t: &str) -> Option<Option<usize>> {
+    match t {
+        "master" => Some(None),
+        n => n.parse::<usize>().ok().filter(|i| (1..=MIXER_INPUTS).contains(i)).map(Some),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MidiKind {
+    Cc,
+    Note,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MidiAction {
+    /// A fader or knob sets the level (X32 fader law).
+    Gain,
+    /// A button toggles the mute.
+    Mute,
+}
+
+/// One learned control.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MidiMap {
+    /// "1".."8" or "master".
+    pub target: String,
+    pub action: MidiAction,
+    pub kind: MidiKind,
+    /// 0-15 (MIDI channel 1-16).
+    pub channel: u8,
+    /// Controller or note number.
+    pub number: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MixerMidi {
+    pub enabled: bool,
+    /// ALSA card ("hw:nanoKONTROLST", "port:1-2") or "auto": the first MIDI card that is not the console.
+    pub device: String,
+    pub map: Vec<MidiMap>,
+}
+
+impl Default for MixerMidi {
+    fn default() -> Self {
+        Self { enabled: true, device: "auto".into(), map: Vec::new() }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bluetooth {
@@ -340,7 +395,7 @@ mod tests {
         c.spotify.name = "bad name!".into();
         let notes = c.sanitize();
         assert_eq!(c.audio.taps, 32);
-        assert_eq!(c.mixer.inputs.len(), 4);
+        assert_eq!(c.mixer.inputs.len(), MIXER_INPUTS);
         assert_eq!(c.mixer.master_db, MAX_DB);
         assert_eq!(c.spotify.name, "Spotify");
         assert!(notes.len() >= 2);

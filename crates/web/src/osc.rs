@@ -8,8 +8,8 @@
 //! | `/dc/unroute` | rx device, rx channel | Clear one route |
 //! | `/dc/clock/mode` | `auto` or `manual` | Clock mode |
 //! | `/dc/clock/source` | `console`, `pi` or `dante` | Pick a clock source (sets mode manual) |
-//! | `/dc/mixer/{1-4}/gain`, `/dc/mixer/master/gain` | dB | Mixer level |
-//! | `/dc/mixer/{1-4}/mute`, `/dc/mixer/master/mute` | 0/1 | Mixer mute |
+//! | `/dc/mixer/{1-8}/gain`, `/dc/mixer/master/gain` | dB | Mixer level |
+//! | `/dc/mixer/{1-8}/mute`, `/dc/mixer/master/mute` | 0/1 | Mixer mute |
 //! | `/dc/mixer/enabled` | 0/1 | Mixer device on/off |
 //! | `/dc/spotify` | 0/1 | Spotify on/off |
 //! | `/dc/status` | none | Send all feedback now |
@@ -268,7 +268,7 @@ impl Osc {
             ["mixer", which, what] => {
                 let input = match *which {
                     "master" => None,
-                    n => Some(n.parse::<usize>().map_err(|_| anyhow!("mixer input is 1-4 or master"))?),
+                    n => Some(n.parse::<usize>().map_err(|_| anyhow!("mixer input is 1-8 or master"))?),
                 };
                 let (gain_db, mute) = match *what {
                     "gain" => (Some(f(0)?), None),

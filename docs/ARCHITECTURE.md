@@ -64,7 +64,7 @@ All devices share the Pi's IP. Inferno needs a unique process ID and port block 
 | X32 | 0 | standard (4440, 8700, 8800 ...) | 32 | 32 | X-USB bridge |
 | USB-Audio | 1 | 14440 | 2 | 2 | USB audio card out / in; hot-plug |
 | Spotify | 3 | 14460 | 0 | 2 | Soloist via snd-aloop |
-| Mixer | 4 | 14470 | 8 | 2 | 4 stereo inputs -> stereo mix; only when enabled |
+| Mixer | 4 | 14470 | 16 | 2 | 8 stereo inputs -> stereo mix; only when enabled; USB MIDI controller |
 | BT slot n (n = 0..7) | 17 + n | 14600 + 10n | 2 (speaker) | 2 (phone) | one per paired device |
 
 Port 14450 is not used: the Sound-PC's inferno-vsc uses it, and a Pi device on 14450 did not
@@ -122,8 +122,8 @@ Replies and feedback go to the sender's address and port.
 | `/dc/unroute` | rx device, rx channel (s s) | Clear one route |
 | `/dc/clock/mode` | `auto` / `manual` (s) | Clock mode |
 | `/dc/clock/source` | `console` / `pi` / `dante` (s) | Manual clock source |
-| `/dc/mixer/{1-4}/gain` | dB (f) | Mixer input gain |
-| `/dc/mixer/{1-4}/mute` | 0/1 (i) | Mixer input mute |
+| `/dc/mixer/{1-8}/gain` | dB (f) | Mixer input gain |
+| `/dc/mixer/{1-8}/mute` | 0/1 (i) | Mixer input mute |
 | `/dc/mixer/master/gain` | dB (f) | Mixer output gain |
 | `/dc/spotify` | 0/1 (i) | Spotify on/off |
 | `/dc/status` | none | Send all feedback now |

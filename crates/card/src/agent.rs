@@ -109,7 +109,17 @@ fn handle(state: &State, req: Request) -> Result<Response> {
             }
             reply
         }
-        r @ (Request::BtList
+        Request::MixerNote { input, gain_db, mute } => {
+            if let Some(i) = input {
+                if !(1..=MIXER_INPUTS).contains(&i) {
+                    bail!("mixer input {i} does not exist (1-{MIXER_INPUTS})");
+                }
+            }
+            note_mixer(state, input, gain_db, mute);
+            Response::ok(Value::Null)
+        }
+        r @ (Request::MixerLearn { .. }
+        | Request::BtList
         | Request::BtPairable { .. }
         | Request::BtPair { .. }
         | Request::BtConnect { .. }

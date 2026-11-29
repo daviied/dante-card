@@ -137,6 +137,8 @@ pub fn auto_usb_audio(console: &str) -> Option<Card> {
     list()
         .into_iter()
         .filter(|c| c.port.is_some() && Some(c.index) != console && !NOT_USB_AUDIO.contains(&c.id.as_str()))
+        // A card with only MIDI (a control surface) is not an audio card.
+        .filter(|c| c.playback_channels.is_some() || c.capture_channels.is_some())
         .max_by_key(|c| (c.playback_channels.is_some() as u8 + c.capture_channels.is_some() as u8, std::cmp::Reverse(c.index)))
 }
 

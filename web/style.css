@@ -251,6 +251,14 @@ pre.log { margin: 0; max-height: 65vh; overflow: auto; font-size: 12px; white-sp
 .strip .val { grid-area: val; font-variant-numeric: tabular-nums; }
 .strip .mute { grid-area: mute; width: 100%; }
 .strip .mute.on { background: var(--error); border-color: var(--error); color: #fff; }
+.strip { grid-template-areas: "label label" "meters fader" "val val" "mute mute" "learns learns"; }
+.strip .learns { grid-area: learns; display: flex; flex-direction: column; align-items: center; gap: 0; }
+.strip .learn { font-size: 11px; padding: 2px; }
+.strip .learn.on { color: var(--pending); }
+.midi-line { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.midi-line .actions { margin-top: 0; }
+.midi-line .meta { flex-basis: 100%; margin: 0; }
+.tag.pending-tag { color: var(--pending); border-color: var(--pending); }
 @media (max-width: 760px) {
   .tabs { overflow-x: auto; justify-content: flex-start; }
   .tabs button { flex: 1 0 auto; padding: 10px 8px; font-size: 13px; }

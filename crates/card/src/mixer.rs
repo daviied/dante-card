@@ -1,4 +1,4 @@
-//! The "Mixer" Dante device: up to 4 stereo inputs (8 receive channels) mixed to one stereo
+//! The "Mixer" Dante device: up to 8 stereo inputs (16 receive channels) mixed to one stereo
 //! output (2 transmit channels), for use with no console connected. Route any source to its
 //! inputs and its output to the USB card or a Bluetooth speaker with the Dante Controller.
 //!
@@ -66,6 +66,20 @@ impl MixerControl {
         self.master_mute.store(m.master_mute, Ordering::Relaxed);
     }
 
+    /// Only the labels (levels change live; the saved ones are taken once, at start).
+    pub fn set_labels(&self, m: &Mixer) {
+        *self.labels.lock().unwrap() = m.inputs.iter().map(|i| i.label.clone()).collect();
+    }
+
+    /// Level and mute now. `input` is 1-based; None = master.
+    pub fn get(&self, input: Option<usize>) -> Option<(f64, bool)> {
+        match input {
+            None => Some((self.master_db.load(), self.master_mute.load(Ordering::Relaxed))),
+            Some(i @ 1..=MIXER_INPUTS) => Some((self.gain_db[i - 1].load(), self.mute[i - 1].load(Ordering::Relaxed))),
+            Some(_) => None,
+        }
+    }
+
     /// A live change. `input` is 1-based; None = master.
     pub fn set(&self, input: Option<usize>, gain_db: Option<f64>, mute: Option<bool>) -> Result<()> {
         let (g, m) = match input {
@@ -102,15 +116,6 @@ impl MixerControl {
             "master_mute": self.master_mute.load(Ordering::Relaxed),
             "out_peak_db": self.out_peaks.take_db(),
             "late_blocks": self.late.load(Ordering::Relaxed),
-        })
-    }
-
-    /// The current snapshot of levels, for the agent to save.
-    pub fn snapshot(&self) -> Value {
-        json!({
-            "inputs": (0..MIXER_INPUTS).map(|i| json!({ "gain_db": self.gain_db[i].load(), "mute": self.mute[i].load(Ordering::Relaxed) })).collect::<Vec<_>>(),
-            "master_db": self.master_db.load(),
-            "master_mute": self.master_mute.load(Ordering::Relaxed),
         })
     }
 }
@@ -193,8 +198,9 @@ mod tests {
         let ctl = MixerControl::new(&m);
         let g = ctl.gains();
         assert!((g[0] - 1.0).abs() < 1e-6 && (g[1] - 0.5).abs() < 1e-4 && g[2] == 0.0);
-        // Input 1 = (1000, 2000), input 2 = (4000, 0), input 3 muted.
-        let frame = [1000.0, 2000.0, 4000.0, 0.0, 9999.0, 9999.0, 0.0, 0.0];
+        // Input 1 = (1000, 2000), input 2 = (4000, 0), input 3 muted, the rest silent.
+        let mut frame = [0.0f32; INPUT_CHANNELS];
+        frame[..6].copy_from_slice(&[1000.0, 2000.0, 4000.0, 0.0, 9999.0, 9999.0]);
         let input: Vec<f32> = frame.iter().cycle().take(4 * INPUT_CHANNELS).copied().collect();
         let mut out = vec![0i32; 8];
         let mut cur = g;
@@ -207,10 +213,11 @@ mod tests {
         let ctl = MixerControl::new(&Mixer::default());
         ctl.set(None, Some(-20.0), None).unwrap();
         assert!((ctl.gains()[0] - 0.1).abs() < 1e-6);
-        ctl.set(Some(4), None, Some(true)).unwrap();
-        assert_eq!(ctl.gains()[3], 0.0);
-        assert!(ctl.set(Some(5), Some(0.0), None).is_err());
+        ctl.set(Some(8), None, Some(true)).unwrap();
+        assert_eq!(ctl.gains()[7], 0.0);
+        assert!(ctl.set(Some(9), Some(0.0), None).is_err());
         ctl.set(Some(1), Some(99.0), None).unwrap();
-        assert_eq!(ctl.snapshot()["inputs"][0]["gain_db"], 12.0);
+        assert_eq!(ctl.get(Some(1)), Some((12.0, false)));
+        assert_eq!(ctl.get(Some(9)), None);
     }
 }

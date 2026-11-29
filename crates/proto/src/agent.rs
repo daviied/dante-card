@@ -46,6 +46,23 @@ pub enum Request {
         #[serde(default)]
         mute: Option<bool>,
     },
+    /// Save a mixer change already made live by the devices service (a MIDI controller).
+    MixerNote {
+        #[serde(default)]
+        input: Option<usize>,
+        #[serde(default)]
+        gain_db: Option<f64>,
+        #[serde(default)]
+        mute: Option<bool>,
+    },
+    /// Map the next control moved on the MIDI controller to `target` ("1".."8", "master").
+    /// No target cancels.
+    MixerLearn {
+        #[serde(default)]
+        target: Option<String>,
+        #[serde(default)]
+        action: Option<crate::config::MidiAction>,
+    },
     BtList,
     /// Accept pairing for this many seconds (0 = stop).
     BtPairable { seconds: u32 },

@@ -128,6 +128,16 @@ $("#card-body").addEventListener("click", async (e) => {
 const FADER_MIN = -60;
 const mixerStatus = () => (C.status?.devices?.devices || []).find((d) => d.kind === "mixer")?.mixer;
 
+const midiMap = () => C.status?.devices?.mixer_midi?.map || C.config?.mixer_midi?.map || [];
+const ctlName = (e) => (e.kind === "cc" ? `CC${e.number}` : `N${e.number}`);
+
+function learnBtn(key, action) {
+  const m = midiMap().find((e) => e.target === String(key) && e.action === action);
+  const l = C.status?.devices?.mixer_midi?.learning;
+  const on = l && l.target === String(key) && l.action === action;
+  return `<button class="btn link learn ${on ? "on" : ""}" data-learn="${key}" data-action="${action}" title="Learn a MIDI ${action === "gain" ? "fader or knob" : "button"}">${on ? "move it…" : m ? ctlName(m) : action === "gain" ? "MIDI fader" : "MIDI mute"}</button>`;
+}
+
 function strip(key, label, gain, mute, peaks) {
   const v = gain <= -89.5 ? FADER_MIN : Math.max(FADER_MIN, gain);
   return `<div class="strip" data-input="${key}">
@@ -136,6 +146,7 @@ function strip(key, label, gain, mute, peaks) {
     <input type="range" class="fader" min="${FADER_MIN}" max="12" step="0.5" value="${v}" aria-label="${esc(label)} level">
     <b class="val">${db(gain)}</b>
     <button class="btn small mute ${mute ? "on" : ""}">Mute</button>
+    <div class="learns">${learnBtn(key, "gain")}${learnBtn(key, "mute")}</div>
   </div>`;
 }
 const meterPct = (p) => (typeof p !== "number" ? 0 : Math.max(0, Math.min(100, ((p + 60) / 60) * 100)));
@@ -149,10 +160,12 @@ function renderMixer() {
     return;
   }
   const head = `<div class="card"><h3>Mixer device <span class="tag ${cfg.enabled ? "good" : ""}">${cfg.enabled ? "on" : "off"}</span></h3>
-    <p class="meta">4 stereo inputs mixed to one stereo Dante output (Dante device “${esc(cfg.name)}”), for when no console is connected. Route sources to its inputs and its output to the USB card or a Bluetooth speaker.</p>
-    <div class="actions"><button class="btn small ${cfg.enabled ? "" : "accent"}" id="mixer-toggle">${cfg.enabled ? "Turn off" : "Turn on"}</button>${m?.late_blocks ? `<span class="tag bad">${m.late_blocks} late blocks</span>` : ""}</div></div>`;
-  if (!root.querySelector(".strips") || root.dataset.enabled !== String(cfg.enabled)) {
-    root.dataset.enabled = String(cfg.enabled);
+    <p class="meta">8 stereo inputs mixed to one stereo Dante output (Dante device “${esc(cfg.name)}”), for when no console is connected. Route sources to its inputs and its output to the USB card or a Bluetooth speaker.</p>
+    <div class="actions"><button class="btn small ${cfg.enabled ? "" : "accent"}" id="mixer-toggle">${cfg.enabled ? "Turn off" : "Turn on"}</button>${m?.late_blocks ? `<span class="tag bad">${m.late_blocks} late blocks</span>` : ""}</div>
+    ${midiCard()}</div>`;
+  const sig = `${cfg.enabled}|${JSON.stringify(midiMap())}|${JSON.stringify(C.status?.devices?.mixer_midi?.learning || null)}`;
+  if (!root.querySelector(".strips") || root.dataset.sig !== sig) {
+    root.dataset.sig = sig;
     const src = m || cfg;
     const strips = (src.inputs || []).map((x, i) => strip(i + 1, cfg.inputs[i]?.label || `Input ${i + 1}`, x.gain_db, x.mute, x.peak_db || [null, null]));
     strips.push(strip("master", "Master", src.master_db, src.master_mute, m?.out_peak_db || [null, null]));
@@ -207,8 +220,35 @@ $("#mixer-body").addEventListener("dblclick", (e) => {
   e.target.value = 0;
   e.target.dispatchEvent(new Event("input", { bubbles: true }));
 });
+function midiCard() {
+  const mm = C.status?.devices?.mixer_midi;
+  const on = C.config?.mixer_midi?.enabled !== false;
+  if (!mm) return "";
+  const learning = mm.learning;
+  const n = (mm.map || []).length;
+  return `<div class="midi-line">
+    <b>MIDI controller</b> ${!on ? '<span class="tag">off</span>' : mm.device ? `<span class="tag good">${esc(mm.name)}</span>` : `<span class="tag bad">${esc(mm.error || "not found")}</span>`}
+    ${learning ? `<span class="tag pending-tag">Move a ${learning.action === "gain" ? "fader or knob" : "button"} for ${learning.target === "master" ? "Master" : "Input " + esc(learning.target)}…</span> <button class="btn link" id="learn-cancel">Cancel</button>` : mm.learned ? `<span class="muted">Learned ${esc(mm.learned)}</span>` : ""}
+    <span class="muted">${n} control${n === 1 ? "" : "s"} mapped${mm.last ? ` · last: ${esc(mm.last)}` : ""}</span>
+    <span class="actions">
+      <button class="btn small" id="midi-toggle">${on ? "Turn MIDI off" : "Turn MIDI on"}</button>
+      ${n ? '<button class="btn small danger-ghost" id="midi-clear">Clear MIDI map</button>' : ""}
+    </span>
+    <p class="meta">Click “MIDI fader” or “MIDI mute” under a strip, then move the control. A fader takes over when it reaches the current level.</p>
+  </div>`;
+}
+
 $("#mixer-body").addEventListener("click", (e) => {
   if (e.target.id === "mixer-toggle") return patch({ mixer: { enabled: !C.config.mixer.enabled } }, "Mixer changed");
+  if (e.target.id === "midi-toggle") return patch({ mixer_midi: { enabled: C.config?.mixer_midi?.enabled === false } }, "MIDI changed");
+  if (e.target.id === "midi-clear") return confirm("Clear every MIDI mapping?") && patch({ mixer_midi: { map: [] } }, "MIDI map cleared");
+  if (e.target.id === "learn-cancel") return cardAct(() => agent("mixer_learn", {}));
+  const lb = e.target.closest("[data-learn]");
+  if (lb) {
+    const l = C.status?.devices?.mixer_midi?.learning;
+    const same = l && l.target === lb.dataset.learn && l.action === lb.dataset.action;
+    return cardAct(() => agent("mixer_learn", same ? {} : { target: lb.dataset.learn, action: lb.dataset.action }));
+  }
   const b = e.target.closest(".mute");
   if (!b) return;
   const el = b.closest(".strip");

@@ -249,7 +249,7 @@ fn advertise(name: &str, ip: Ipv4Addr, port: u16) -> Option<BroadcasterHandle> {
 }
 
 /// The ALSA rawmidi device of the card `spec` names, or why it cannot be used.
-fn midi_device(spec: &str) -> Result<String, String> {
+pub(crate) fn midi_device(spec: &str) -> Result<String, String> {
     match cards::find(spec) {
         None => Err(format!("{spec} is not connected")),
         Some(c) if !c.midi => Err(format!("{} (hw:{}) has no MIDI port", c.name, c.id)),
@@ -481,7 +481,7 @@ fn from_console_thread(shared: &Shared, spec: &str, session: Option<&Session>) {
 
 /// Waits up to 250 ms for input, then reads what is there into complete messages. More than
 /// `buf` holds is picked up on the next call, which then does not wait.
-fn read_ready(p: &Rawmidi, buf: &mut [u8], parser: &mut StreamParser, out: &mut Vec<Vec<u8>>) -> Result<(), String> {
+pub(crate) fn read_ready(p: &Rawmidi, buf: &mut [u8], parser: &mut StreamParser, out: &mut Vec<Vec<u8>>) -> Result<(), String> {
     let mut fds = p.get().map_err(|e| e.to_string())?;
     if alsa::poll::poll(&mut fds, 250).map_err(|e| e.to_string())? == 0 {
         return Ok(());
@@ -506,7 +506,7 @@ fn read_ready(p: &Rawmidi, buf: &mut [u8], parser: &mut StreamParser, out: &mut 
 /// Splits a MIDI byte stream into complete messages: expands running status, collects SysEx
 /// and passes real-time bytes through wherever they appear (also inside other messages).
 #[derive(Default)]
-struct StreamParser {
+pub(crate) struct StreamParser {
     /// Running status: the last channel message status byte.
     running: u8,
     msg: Vec<u8>,
@@ -515,7 +515,7 @@ struct StreamParser {
 }
 
 impl StreamParser {
-    fn push(&mut self, b: u8, out: &mut impl FnMut(&[u8])) {
+    pub(crate) fn push(&mut self, b: u8, out: &mut impl FnMut(&[u8])) {
         if b >= 0xf8 {
             out(&[b]);
             return;

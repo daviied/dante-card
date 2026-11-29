@@ -15,6 +15,7 @@ mod midi;
 #[allow(dead_code)]
 mod midi_net;
 mod mixer;
+mod mixer_midi;
 mod ptp;
 #[allow(dead_code)]
 mod rtpmidi;

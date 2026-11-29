@@ -1,6 +1,6 @@
 //! The extra Dante devices, run by `dante-card devices` (dante-card-devices.service):
 //! "USB-Audio" (a USB audio card, both ways), "Spotify" (Soloist, through PipeWire into an ALSA
-//! loopback card), "Mixer" (4 stereo inputs to a stereo mix) and one device per paired
+//! loopback card), "Mixer" (8 stereo inputs to a stereo mix) and one device per paired
 //! Bluetooth phone or speaker ([`crate::bluetooth`]).
 //!
 //! Each is its own Inferno device on the Pi's IP address (own name, process ID and ports). A
@@ -142,7 +142,7 @@ fn mixer_spec(cfg: &Config) -> Option<Spec> {
         key: "mixer".into(),
         label: "Mixer".into(),
         kind: "mixer",
-        dante: dante_config(cfg, &m.name, "4-input mixer", PID_MIXER, mixer::INPUT_CHANNELS, 2),
+        dante: dante_config(cfg, &m.name, "8-input mixer", PID_MIXER, mixer::INPUT_CHANNELS, 2),
         output: None,
         input: None,
         mixer: true,
@@ -303,7 +303,8 @@ pub fn run(running: Arc<AtomicBool>) -> Result<()> {
     let _ = std::fs::create_dir_all(dc_proto::agent::RUN_DIR);
     let bt = Bluetooth::start(running.clone());
     let mixer = Arc::new(MixerControl::new(&settings::load().mixer));
-    serve_control(bt.clone(), mixer.clone())?;
+    let midi = crate::mixer_midi::MidiControl::start(mixer.clone(), running.clone())?;
+    serve_control(bt.clone(), mixer.clone(), midi.clone())?;
     let mut devices: BTreeMap<String, Device> = BTreeMap::new();
     let mut last_error = String::new();
     let mut last_cfg: Option<Config> = None;
@@ -314,9 +315,16 @@ pub fn run(running: Arc<AtomicBool>) -> Result<()> {
             Ok(mut cfg) => {
                 last_error.clear();
                 cfg.sanitize();
+                // Levels change live (web app, OSC, MIDI) and are saved behind them, so the
+                // saved ones are taken only at start: a later save must not move a fader back.
                 if last_cfg.as_ref().map(|c| &c.mixer) != Some(&cfg.mixer) {
-                    mixer.configure(&cfg.mixer);
+                    if last_cfg.is_none() {
+                        mixer.configure(&cfg.mixer);
+                    } else {
+                        mixer.set_labels(&cfg.mixer);
+                    }
                 }
+                midi.configure(&cfg.mixer_midi, &cfg.bridge.device);
                 bt.configure(&cfg);
                 let mut want: Vec<Spec> = usb_spec(&cfg).into_iter().chain(spotify_spec(&cfg)).chain(mixer_spec(&cfg)).collect();
                 if cfg.bluetooth.enabled {
@@ -361,7 +369,10 @@ pub fn run(running: Arc<AtomicBool>) -> Result<()> {
 
         if Instant::now() >= next_status {
             next_status = Instant::now() + Duration::from_secs(1);
-            let v = json!({ "devices": devices.values().map(|d| d.shared.status()).collect::<Vec<_>>() });
+            let v = json!({
+                "devices": devices.values().map(|d| d.shared.status()).collect::<Vec<_>>(),
+                "mixer_midi": midi.status(),
+            });
             dc_core::status::write(&dc_proto::agent::status_path("devices"), v);
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -384,14 +395,14 @@ fn resolve_usb_audio(cfg: &Config) -> String {
 }
 
 /// Requests from the agent: Bluetooth, and live mixer levels.
-fn serve_control(bt: Arc<Bluetooth>, mixer: Arc<MixerControl>) -> Result<()> {
+fn serve_control(bt: Arc<Bluetooth>, mixer: Arc<MixerControl>, midi: Arc<crate::mixer_midi::MidiControl>) -> Result<()> {
     let _ = std::fs::remove_file(DEVICES_SOCKET);
     let listener = UnixListener::bind(DEVICES_SOCKET).map_err(|e| anyhow!("cannot listen on {DEVICES_SOCKET}: {e}"))?;
     // Only root (the agent) talks to it.
     let _ = std::fs::set_permissions(DEVICES_SOCKET, std::os::unix::fs::PermissionsExt::from_mode(0o600));
     std::thread::Builder::new().name("control".into()).spawn(move || {
         for stream in listener.incoming().flatten() {
-            let (bt, mixer) = (bt.clone(), mixer.clone());
+            let (bt, mixer, midi) = (bt.clone(), mixer.clone(), midi.clone());
             let _ = std::thread::Builder::new().name("control-conn".into()).spawn(move || {
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                 let mut line = String::new();
@@ -405,6 +416,10 @@ fn serve_control(bt: Arc<Bluetooth>, mixer: Arc<MixerControl>) -> Result<()> {
                 let reply = match serde_json::from_str::<Request>(&line) {
                     Ok(Request::Mixer { input, gain_db, mute }) => match mixer.set(input, gain_db, mute) {
                         Ok(()) => Response::ok(mixer.status()),
+                        Err(e) => Response::err(format!("{e:#}")),
+                    },
+                    Ok(Request::MixerLearn { target, action }) => match midi.learn(target, action) {
+                        Ok(v) => Response::ok(v),
                         Err(e) => Response::err(format!("{e:#}")),
                     },
                     Ok(req) => match bt.command(&req) {
@@ -461,9 +476,11 @@ fn device_thread(shared: &Arc<Shared>, bw: f64) {
         if spec.mixer {
             let (s, mut media) = (shared.clone(), medias.remove(0));
             let (rx, tx) = (rx_ring.clone().unwrap(), tx_ring.clone().unwrap());
+            // Read before the call: a guard in the argument list would hold the lock while it runs.
+            let latency = d.latency_samples();
             threads.push(std::thread::spawn(move || {
                 dc_core::rt::set_realtime(RT_PRIORITY);
-                mixer::run(&s.mixer, &rx, &tx, &mut media, s.spec.lock().unwrap().dante.latency_samples(), &|| s.stopped());
+                mixer::run(&s.mixer, &rx, &tx, &mut media, latency, &|| s.stopped());
             }));
         } else {
             if let (Some(_), Some(ring)) = (&spec.output, rx_ring.clone()) {
@@ -794,7 +811,7 @@ mod tests {
         let s = spotify_spec(&c).unwrap();
         assert_eq!((s.dante.rx_channels, s.dante.tx_channels, s.dante.process_id), (0, 2, PID_SPOTIFY));
         let m = mixer_spec(&c).unwrap();
-        assert_eq!((m.dante.rx_channels, m.dante.tx_channels), (8, 2));
+        assert_eq!((m.dante.rx_channels, m.dante.tx_channels), (16, 2));
         // A latency change makes a new Dante identity (the device restarts).
         let mut c2 = c.clone();
         c2.audio.latency_us = 2000;

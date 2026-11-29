@@ -1,0 +1,361 @@
+//! A USB MIDI controller for the mixer (for example a Korg nanoKONTROL Studio): faders and
+//! knobs set levels, buttons toggle mutes.
+//!
+//! Controls are learned: pick a target in the web app, then move the control. A fader picks up
+//! the level only when it reaches the current one (soft takeover), so a level set elsewhere does
+//! not jump. Mute buttons get their LED set to the mute state, for controllers that take it.
+//! Moves are saved through the agent, like moves in the web app.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use alsa::rawmidi::Rawmidi;
+use alsa::Direction;
+use anyhow::{anyhow, Result};
+use dc_proto::agent::{Request, AGENT_SOCKET};
+use dc_proto::config::{mixer_target, MidiAction, MidiKind, MidiMap, MixerMidi, MIN_DB};
+use log::{info, warn};
+use serde_json::{json, Value};
+
+use crate::cards;
+use crate::midi::{read_ready, StreamParser};
+use crate::mixer::MixerControl;
+
+const SAVE_EVERY: Duration = Duration::from_millis(500);
+const REOPEN_EVERY: Duration = Duration::from_secs(2);
+/// Cards that are never the controller ("auto").
+const NOT_CONTROLLERS: &[&str] = &["XUSB", "Loopback"];
+/// How near (in MIDI steps) a fader must come to the current level to take it over.
+const PICKUP_STEPS: i32 = 3;
+
+/// X32 fader law: position 0..1 to dB (bottom = off).
+pub fn pos_to_db(p: f64) -> f64 {
+    let p = p.clamp(0.0, 1.0);
+    if p <= 0.0 {
+        MIN_DB
+    } else if p < 0.0625 {
+        -90.0 + p / 0.0625 * 30.0
+    } else if p < 0.25 {
+        -60.0 + (p - 0.0625) / 0.1875 * 30.0
+    } else if p < 0.5 {
+        -30.0 + (p - 0.25) / 0.25 * 20.0
+    } else {
+        -10.0 + (p - 0.5) / 0.5 * 20.0
+    }
+}
+
+pub fn db_to_pos(db: f64) -> f64 {
+    if db <= MIN_DB {
+        0.0
+    } else if db < -60.0 {
+        (db + 90.0) / 30.0 * 0.0625
+    } else if db < -30.0 {
+        0.0625 + (db + 60.0) / 30.0 * 0.1875
+    } else if db < -10.0 {
+        0.25 + (db + 30.0) / 20.0 * 0.25
+    } else {
+        (0.5 + (db + 10.0) / 20.0 * 0.5).min(1.0)
+    }
+}
+
+/// (kind, channel, number, value) of a control message; note-off is a note with value 0.
+fn decode(m: &[u8]) -> Option<(MidiKind, u8, u8, u8)> {
+    let (status, ch) = (m.first()? & 0xf0, m[0] & 0x0f);
+    match (status, m.len()) {
+        (0xb0, 3) => Some((MidiKind::Cc, ch, m[1], m[2])),
+        (0x90, 3) => Some((MidiKind::Note, ch, m[1], m[2])),
+        (0x80, 3) => Some((MidiKind::Note, ch, m[1], 0)),
+        _ => None,
+    }
+}
+
+fn describe(kind: MidiKind, ch: u8, num: u8) -> String {
+    match kind {
+        MidiKind::Cc => format!("CC {num} (ch {})", ch + 1),
+        MidiKind::Note => format!("note {num} (ch {})", ch + 1),
+    }
+}
+
+fn target_name(t: &str) -> String {
+    if t == "master" {
+        "Master".into()
+    } else {
+        format!("Input {t}")
+    }
+}
+
+#[derive(Default)]
+struct Pickup {
+    picked: bool,
+    last_val: Option<u8>,
+    /// Level this fader last set; a different level means it was moved elsewhere.
+    last_db: Option<f64>,
+}
+
+#[derive(Default)]
+struct State {
+    device: Option<String>,
+    name: Option<String>,
+    error: Option<String>,
+    last: Option<String>,
+    learned: Option<String>,
+}
+
+pub struct MidiControl {
+    mixer: Arc<MixerControl>,
+    cfg: Mutex<MixerMidi>,
+    /// The console's card, never used as the controller.
+    console: Mutex<String>,
+    learn: Mutex<Option<(String, MidiAction)>>,
+    state: Mutex<State>,
+}
+
+impl MidiControl {
+    pub fn start(mixer: Arc<MixerControl>, running: Arc<AtomicBool>) -> Result<Arc<Self>> {
+        let me = Arc::new(Self {
+            mixer,
+            cfg: Mutex::new(MixerMidi::default()),
+            console: Mutex::default(),
+            learn: Mutex::default(),
+            state: Mutex::default(),
+        });
+        let m = me.clone();
+        std::thread::Builder::new().name("mixer-midi".into()).spawn(move || m.run(&running))?;
+        Ok(me)
+    }
+
+    pub fn configure(&self, cfg: &MixerMidi, console: &str) {
+        *self.cfg.lock().unwrap() = cfg.clone();
+        *self.console.lock().unwrap() = console.to_owned();
+    }
+
+    /// Learn the next control for `target`, or cancel (None).
+    pub fn learn(&self, target: Option<String>, action: Option<MidiAction>) -> Result<Value> {
+        let mut l = self.learn.lock().unwrap();
+        *l = match target {
+            None => None,
+            Some(t) => {
+                mixer_target(&t).ok_or_else(|| anyhow!("no mixer target {t} (1-8 or master)"))?;
+                Some((t, action.unwrap_or(MidiAction::Gain)))
+            }
+        };
+        self.state.lock().unwrap().learned = None;
+        Ok(self.status())
+    }
+
+    pub fn status(&self) -> Value {
+        let st = self.state.lock().unwrap();
+        let cfg = self.cfg.lock().unwrap();
+        let learning = self.learn.lock().unwrap().clone().map(|(t, a)| json!({ "target": t, "action": a }));
+        json!({
+            "enabled": cfg.enabled,
+            "device": st.device,
+            "name": st.name,
+            "error": st.error,
+            "last": st.last,
+            "learning": learning,
+            "learned": st.learned,
+            "map": cfg.map,
+        })
+    }
+
+    /// The controller's card: as set, or the first MIDI card that is not the console.
+    fn find(&self, cfg: &MixerMidi) -> Result<(String, String), String> {
+        if cfg.device != "auto" {
+            return match cards::find(&cfg.device) {
+                None => Err(format!("{} is not connected", cfg.device)),
+                Some(c) if !c.midi => Err(format!("{} (hw:{}) has no MIDI port", c.name, c.id)),
+                Some(c) => Ok((format!("hw:{},0", c.index), c.name)),
+            };
+        }
+        let console = cards::find(&self.console.lock().unwrap()).map(|c| c.index);
+        cards::list()
+            .into_iter()
+            .find(|c| c.midi && Some(c.index) != console && !NOT_CONTROLLERS.contains(&c.id.as_str()))
+            .map(|c| (format!("hw:{},0", c.index), c.name))
+            .ok_or_else(|| "no MIDI controller plugged in".to_owned())
+    }
+
+    fn run(&self, running: &AtomicBool) {
+        let mut port: Option<(Rawmidi, Option<Rawmidi>)> = None;
+        let mut retry_at = Instant::now();
+        let mut parser = StreamParser::default();
+        let mut buf = [0u8; 512];
+        let mut msgs: Vec<Vec<u8>> = Vec::new();
+        let mut pickup: HashMap<String, Pickup> = HashMap::new();
+        let mut dirty: HashSet<Option<usize>> = HashSet::new();
+        let mut leds: HashMap<(MidiKind, u8, u8), bool> = HashMap::new();
+        let mut next_save = Instant::now() + SAVE_EVERY;
+        while running.load(Ordering::Relaxed) {
+            let cfg = self.cfg.lock().unwrap().clone();
+            if !cfg.enabled && port.take().is_some() {
+                info!("mixer MIDI: off");
+                *self.state.lock().unwrap() = State::default();
+            }
+            if cfg.enabled && port.is_none() && Instant::now() >= retry_at {
+                retry_at = Instant::now() + REOPEN_EVERY;
+                match self.find(&cfg).and_then(|(dev, name)| {
+                    let inp = Rawmidi::new(&dev, Direction::Capture, true).map_err(|e| format!("cannot open {dev}: {e}"))?;
+                    Ok((inp, Rawmidi::new(&dev, Direction::Playback, true).ok(), dev, name))
+                }) {
+                    Ok((inp, out, dev, name)) => {
+                        info!("mixer MIDI: {name} ({dev})");
+                        let mut st = self.state.lock().unwrap();
+                        (st.device, st.name, st.error) = (Some(dev), Some(name), None);
+                        parser = StreamParser::default();
+                        leds.clear();
+                        pickup.clear();
+                        port = Some((inp, out));
+                    }
+                    Err(e) => {
+                        let mut st = self.state.lock().unwrap();
+                        if st.error.as_ref() != Some(&e) {
+                            if st.device.is_some() {
+                                warn!("mixer MIDI: {e}");
+                            }
+                            (st.device, st.name, st.error) = (None, None, Some(e));
+                        }
+                    }
+                }
+            }
+            match &port {
+                Some((inp, out)) => {
+                    msgs.clear();
+                    if let Err(e) = read_ready(inp, &mut buf, &mut parser, &mut msgs) {
+                        warn!("mixer MIDI: {e}");
+                        self.state.lock().unwrap().error = Some(e);
+                        port = None;
+                        continue;
+                    }
+                    for m in &msgs {
+                        if let Some((kind, ch, num, val)) = decode(m) {
+                            self.handle(&cfg, kind, ch, num, val, &mut pickup, &mut dirty);
+                        }
+                    }
+                    if let Some(out) = out {
+                        self.update_leds(&cfg, out, &mut leds);
+                    }
+                }
+                None => std::thread::sleep(Duration::from_millis(200)),
+            }
+            if Instant::now() >= next_save {
+                next_save = Instant::now() + SAVE_EVERY;
+                for input in dirty.drain() {
+                    if let Some((g, m)) = self.mixer.get(input) {
+                        let req = Request::MixerNote { input, gain_db: Some(g), mute: Some(m) };
+                        if let Err(e) = dc_proto::agent::call(AGENT_SOCKET, &req, Duration::from_secs(2)) {
+                            warn!("mixer MIDI: cannot save the level ({e})");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle(&self, cfg: &MixerMidi, kind: MidiKind, ch: u8, num: u8, val: u8, pickup: &mut HashMap<String, Pickup>, dirty: &mut HashSet<Option<usize>>) {
+        let what = describe(kind, ch, num);
+        self.state.lock().unwrap().last = Some(format!("{what} = {val}"));
+
+        let learning = self.learn.lock().unwrap().clone();
+        if let Some((target, action)) = learning {
+            // Faders and knobs send controllers; for a button, take the press.
+            let fits = match action {
+                MidiAction::Gain => kind == MidiKind::Cc,
+                MidiAction::Mute => val > 0,
+            };
+            if !fits {
+                return;
+            }
+            let mut map = cfg.map.clone();
+            map.retain(|e| !(e.target == target && e.action == action) && !(e.kind == kind && e.channel == ch && e.number == num));
+            map.push(MidiMap { target: target.clone(), action, kind, channel: ch, number: num });
+            let label = format!("{what} → {} {}", target_name(&target), if action == MidiAction::Gain { "level" } else { "mute" });
+            info!("mixer MIDI: learned {label}");
+            *self.learn.lock().unwrap() = None;
+            self.cfg.lock().unwrap().map = map.clone();
+            pickup.remove(&target);
+            let req = Request::Patch { patch: json!({ "mixer_midi": { "map": map } }) };
+            let saved = dc_proto::agent::call(AGENT_SOCKET, &req, Duration::from_secs(3));
+            self.state.lock().unwrap().learned = Some(match saved {
+                Ok(r) if r.ok => label,
+                Ok(r) => format!("{label} (not saved: {})", r.error.unwrap_or_default()),
+                Err(e) => format!("{label} (not saved: {e})"),
+            });
+            return;
+        }
+
+        for e in cfg.map.iter().filter(|e| e.kind == kind && e.channel == ch && e.number == num) {
+            let Some(input) = mixer_target(&e.target) else { continue };
+            let Some((gain, mute)) = self.mixer.get(input) else { continue };
+            match e.action {
+                MidiAction::Gain => {
+                    let db = pos_to_db(f64::from(val) / 127.0);
+                    let p = pickup.entry(e.target.clone()).or_default();
+                    if p.last_db.is_some_and(|l| (l - gain).abs() > 0.05) {
+                        p.picked = false;
+                    }
+                    if !p.picked {
+                        let cur = (db_to_pos(gain) * 127.0).round() as i32;
+                        let v = i32::from(val);
+                        let crossed = p.last_val.is_some_and(|l| (i32::from(l) - cur).signum() != (v - cur).signum());
+                        p.picked = (v - cur).abs() <= PICKUP_STEPS || crossed;
+                    }
+                    p.last_val = Some(val);
+                    if p.picked && self.mixer.set(input, Some(db), None).is_ok() {
+                        p.last_db = self.mixer.get(input).map(|(g, _)| g);
+                        dirty.insert(input);
+                    }
+                }
+                MidiAction::Mute => {
+                    if val > 0 && self.mixer.set(input, None, Some(!mute)).is_ok() {
+                        dirty.insert(input);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Lights mute buttons that are muted (for controllers whose LEDs the host may set).
+    fn update_leds(&self, cfg: &MixerMidi, out: &Rawmidi, leds: &mut HashMap<(MidiKind, u8, u8), bool>) {
+        use std::io::Write;
+        for e in cfg.map.iter().filter(|e| e.action == MidiAction::Mute) {
+            let Some(input) = mixer_target(&e.target) else { continue };
+            let Some((_, mute)) = self.mixer.get(input) else { continue };
+            let key = (e.kind, e.channel, e.number);
+            if leds.get(&key) == Some(&mute) {
+                continue;
+            }
+            let status = if e.kind == MidiKind::Cc { 0xb0 } else { 0x90 };
+            if out.io().write_all(&[status | e.channel, e.number, if mute { 127 } else { 0 }]).is_ok() {
+                leds.insert(key, mute);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fader_law_round_trips() {
+        assert_eq!(pos_to_db(0.0), MIN_DB);
+        assert!((pos_to_db(0.75) - 0.0).abs() < 1e-9);
+        assert!((pos_to_db(1.0) - 10.0).abs() < 1e-9);
+        for v in 1..=127 {
+            let p = f64::from(v) / 127.0;
+            assert!((db_to_pos(pos_to_db(p)) - p).abs() < 1e-9, "{v}");
+        }
+        assert_eq!(db_to_pos(12.0), 1.0);
+    }
+
+    #[test]
+    fn decodes_controls() {
+        assert_eq!(decode(&[0xb2, 13, 64]), Some((MidiKind::Cc, 2, 13, 64)));
+        assert_eq!(decode(&[0x80, 40, 100]), Some((MidiKind::Note, 0, 40, 0)));
+        assert_eq!(decode(&[0xf8]), None);
+    }
+}
