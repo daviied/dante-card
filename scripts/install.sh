@@ -28,6 +28,8 @@ install -D -m 755 "$REPO_DIR/scripts/wallclock.sh" /usr/local/lib/dante-card/wal
 
 echo "==> Installing packages"
 export DEBIAN_FRONTEND=noninteractive
+# A fresh system runs unattended-upgrades at first boot: wait for its apt lock.
+apt-get() { command apt-get -o DPkg::Lock::Timeout=1800 "$@"; }
 apt-get update
 apt-get install -y build-essential git pkg-config libasound2-dev libdbus-1-dev alsa-utils curl ca-certificates
 # Bluetooth audio: BlueZ, and bluez-alsa for the streams (A2DP sink for phones, source for speakers).
