@@ -27,8 +27,8 @@ const SAVE_EVERY: Duration = Duration::from_millis(500);
 const REOPEN_EVERY: Duration = Duration::from_secs(2);
 /// Cards that are never the controller ("auto").
 const NOT_CONTROLLERS: &[&str] = &["XUSB", "Loopback"];
-/// How near (in MIDI steps) a fader must come to the current level to take it over.
-const PICKUP_STEPS: i32 = 3;
+/// How near (as a fader position) a fader must come to the current level to take it over.
+const PICKUP: f64 = 3.0 / 127.0;
 
 /// X32 fader law: position 0..1 to dB (bottom = off).
 pub fn pos_to_db(p: f64) -> f64 {
@@ -60,13 +60,28 @@ pub fn db_to_pos(db: f64) -> f64 {
     }
 }
 
-/// (kind, channel, number, value) of a control message; note-off is a note with value 0.
-fn decode(m: &[u8]) -> Option<(MidiKind, u8, u8, u8)> {
+/// One control message: what moved, its position 0..1, and whether it is a press.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Ctl {
+    kind: MidiKind,
+    ch: u8,
+    num: u8,
+    pos: f64,
+    pressed: bool,
+}
+
+/// Note-off is a note at 0; pitch bend (Mackie faders) is 14-bit.
+fn decode(m: &[u8]) -> Option<Ctl> {
     let (status, ch) = (m.first()? & 0xf0, m[0] & 0x0f);
+    let seven = |kind, num: u8, v: u8| Ctl { kind, ch, num, pos: f64::from(v) / 127.0, pressed: v > 0 };
     match (status, m.len()) {
-        (0xb0, 3) => Some((MidiKind::Cc, ch, m[1], m[2])),
-        (0x90, 3) => Some((MidiKind::Note, ch, m[1], m[2])),
-        (0x80, 3) => Some((MidiKind::Note, ch, m[1], 0)),
+        (0xb0, 3) => Some(seven(MidiKind::Cc, m[1], m[2])),
+        (0x90, 3) => Some(seven(MidiKind::Note, m[1], m[2])),
+        (0x80, 3) => Some(seven(MidiKind::Note, m[1], 0)),
+        (0xe0, 3) => {
+            let v = u16::from(m[1]) | u16::from(m[2]) << 7;
+            Some(Ctl { kind: MidiKind::Pb, ch, num: 0, pos: f64::from(v) / 16383.0, pressed: v > 0 })
+        }
         _ => None,
     }
 }
@@ -75,7 +90,12 @@ fn describe(kind: MidiKind, ch: u8, num: u8) -> String {
     match kind {
         MidiKind::Cc => format!("CC {num} (ch {})", ch + 1),
         MidiKind::Note => format!("note {num} (ch {})", ch + 1),
+        MidiKind::Pb => format!("pitch bend (ch {})", ch + 1),
     }
+}
+
+fn hex(m: &[u8]) -> String {
+    m.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ")
 }
 
 fn target_name(t: &str) -> String {
@@ -89,7 +109,7 @@ fn target_name(t: &str) -> String {
 #[derive(Default)]
 struct Pickup {
     picked: bool,
-    last_val: Option<u8>,
+    last_pos: Option<f64>,
     /// Level this fader last set; a different level means it was moved elsewhere.
     last_db: Option<f64>,
 }
@@ -230,8 +250,11 @@ impl MidiControl {
                         continue;
                     }
                     for m in &msgs {
-                        if let Some((kind, ch, num, val)) = decode(m) {
-                            self.handle(&cfg, kind, ch, num, val, &mut pickup, &mut dirty);
+                        match decode(m) {
+                            Some(c) => self.handle(&cfg, c, &mut pickup, &mut dirty),
+                            // Clock and active sensing are not worth showing.
+                            None if m[0] < 0xf8 => self.state.lock().unwrap().last = Some(format!("other: {}", hex(m))),
+                            None => {}
                         }
                     }
                     if let Some(out) = out {
@@ -254,17 +277,17 @@ impl MidiControl {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn handle(&self, cfg: &MixerMidi, kind: MidiKind, ch: u8, num: u8, val: u8, pickup: &mut HashMap<String, Pickup>, dirty: &mut HashSet<Option<usize>>) {
+    fn handle(&self, cfg: &MixerMidi, c: Ctl, pickup: &mut HashMap<String, Pickup>, dirty: &mut HashSet<Option<usize>>) {
+        let Ctl { kind, ch, num, pos, pressed } = c;
         let what = describe(kind, ch, num);
-        self.state.lock().unwrap().last = Some(format!("{what} = {val}"));
+        self.state.lock().unwrap().last = Some(format!("{what} = {:.0}%", pos * 100.0));
 
         let learning = self.learn.lock().unwrap().clone();
         if let Some((target, action)) = learning {
             // Faders and knobs send controllers; for a button, take the press.
             let fits = match action {
-                MidiAction::Gain => kind == MidiKind::Cc,
-                MidiAction::Mute => val > 0,
+                MidiAction::Gain => kind != MidiKind::Note,
+                MidiAction::Mute => kind != MidiKind::Pb && pressed,
             };
             if !fits {
                 return;
@@ -292,25 +315,24 @@ impl MidiControl {
             let Some((gain, mute)) = self.mixer.get(input) else { continue };
             match e.action {
                 MidiAction::Gain => {
-                    let db = pos_to_db(f64::from(val) / 127.0);
+                    let db = pos_to_db(pos);
                     let p = pickup.entry(e.target.clone()).or_default();
                     if p.last_db.is_some_and(|l| (l - gain).abs() > 0.05) {
                         p.picked = false;
                     }
                     if !p.picked {
-                        let cur = (db_to_pos(gain) * 127.0).round() as i32;
-                        let v = i32::from(val);
-                        let crossed = p.last_val.is_some_and(|l| (i32::from(l) - cur).signum() != (v - cur).signum());
-                        p.picked = (v - cur).abs() <= PICKUP_STEPS || crossed;
+                        let cur = db_to_pos(gain);
+                        let crossed = p.last_pos.is_some_and(|l| (l - cur).signum() != (pos - cur).signum());
+                        p.picked = (pos - cur).abs() <= PICKUP || crossed;
                     }
-                    p.last_val = Some(val);
+                    p.last_pos = Some(pos);
                     if p.picked && self.mixer.set(input, Some(db), None).is_ok() {
                         p.last_db = self.mixer.get(input).map(|(g, _)| g);
                         dirty.insert(input);
                     }
                 }
                 MidiAction::Mute => {
-                    if val > 0 && self.mixer.set(input, None, Some(!mute)).is_ok() {
+                    if pressed && self.mixer.set(input, None, Some(!mute)).is_ok() {
                         dirty.insert(input);
                     }
                 }
@@ -321,7 +343,7 @@ impl MidiControl {
     /// Lights mute buttons that are muted (for controllers whose LEDs the host may set).
     fn update_leds(&self, cfg: &MixerMidi, out: &Rawmidi, leds: &mut HashMap<(MidiKind, u8, u8), bool>) {
         use std::io::Write;
-        for e in cfg.map.iter().filter(|e| e.action == MidiAction::Mute) {
+        for e in cfg.map.iter().filter(|e| e.action == MidiAction::Mute && e.kind != MidiKind::Pb) {
             let Some(input) = mixer_target(&e.target) else { continue };
             let Some((_, mute)) = self.mixer.get(input) else { continue };
             let key = (e.kind, e.channel, e.number);
@@ -354,8 +376,13 @@ mod tests {
 
     #[test]
     fn decodes_controls() {
-        assert_eq!(decode(&[0xb2, 13, 64]), Some((MidiKind::Cc, 2, 13, 64)));
-        assert_eq!(decode(&[0x80, 40, 100]), Some((MidiKind::Note, 0, 40, 0)));
+        let c = decode(&[0xb2, 13, 127]).unwrap();
+        assert_eq!((c.kind, c.ch, c.num, c.pos, c.pressed), (MidiKind::Cc, 2, 13, 1.0, true));
+        let n = decode(&[0x80, 40, 100]).unwrap();
+        assert_eq!((n.kind, n.pressed), (MidiKind::Note, false));
+        let pb = decode(&[0xe1, 0x7f, 0x7f]).unwrap();
+        assert_eq!((pb.kind, pb.ch, pb.pos), (MidiKind::Pb, 1, 1.0));
+        assert_eq!(decode(&[0xe0, 0, 0x40]).unwrap().pos, 8192.0 / 16383.0);
         assert_eq!(decode(&[0xf8]), None);
     }
 }

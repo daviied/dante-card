@@ -270,6 +270,8 @@ pub fn mixer_target(t: &str) -> Option<Option<usize>> {
 pub enum MidiKind {
     Cc,
     Note,
+    /// Pitch bend: Mackie Control faders (number is always 0).
+    Pb,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

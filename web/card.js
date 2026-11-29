@@ -129,7 +129,7 @@ const FADER_MIN = -60;
 const mixerStatus = () => (C.status?.devices?.devices || []).find((d) => d.kind === "mixer")?.mixer;
 
 const midiMap = () => C.status?.devices?.mixer_midi?.map || C.config?.mixer_midi?.map || [];
-const ctlName = (e) => (e.kind === "cc" ? `CC${e.number}` : `N${e.number}`);
+const ctlName = (e) => (e.kind === "cc" ? `CC${e.number}` : e.kind === "pb" ? `PB${e.channel + 1}` : `N${e.number}`);
 
 function learnBtn(key, action) {
   const m = midiMap().find((e) => e.target === String(key) && e.action === action);
