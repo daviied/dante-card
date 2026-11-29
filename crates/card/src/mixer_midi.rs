@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -139,27 +140,42 @@ struct State {
     event: Option<Value>,
 }
 
+/// Agent calls, run off the MIDI thread so a slow agent never holds up the controls.
+type Job = Box<dyn FnOnce() + Send>;
+
 pub struct MidiControl {
     mixer: Arc<MixerControl>,
+    jobs: Mutex<Sender<Job>>,
     cfg: Mutex<MixerMidi>,
     /// The console's card, never used as the controller.
     console: Mutex<String>,
     learn: Mutex<Option<Learning>>,
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
 }
 
 impl MidiControl {
     pub fn start(mixer: Arc<MixerControl>, running: Arc<AtomicBool>) -> Result<Arc<Self>> {
+        let (tx, rx) = channel::<Job>();
+        std::thread::Builder::new().name("mixer-midi-save".into()).spawn(move || {
+            for job in rx {
+                job();
+            }
+        })?;
         let me = Arc::new(Self {
             mixer,
+            jobs: Mutex::new(tx),
             cfg: Mutex::new(MixerMidi::default()),
             console: Mutex::default(),
             learn: Mutex::default(),
-            state: Mutex::default(),
+            state: Arc::default(),
         });
         let m = me.clone();
         std::thread::Builder::new().name("mixer-midi".into()).spawn(move || m.run(&running))?;
         Ok(me)
+    }
+
+    fn background(&self, job: impl FnOnce() + Send + 'static) {
+        let _ = self.jobs.lock().unwrap().send(Box::new(job));
     }
 
     pub fn configure(&self, cfg: &MixerMidi, console: &str) {
@@ -286,14 +302,22 @@ impl MidiControl {
             }
             if Instant::now() >= next_save {
                 next_save = Instant::now() + SAVE_EVERY;
-                for t in dirty.drain() {
-                    if let Some((g, m)) = self.mixer.get(t) {
+                let notes: Vec<Request> = dirty
+                    .drain()
+                    .filter_map(|t| {
+                        let (g, m) = self.mixer.get(t)?;
                         let (input, output) = t.fields();
-                        let req = Request::MixerNote { input, output, gain_db: Some(g), mute: Some(m) };
-                        if let Err(e) = dc_proto::agent::call(AGENT_SOCKET, &req, Duration::from_secs(2)) {
-                            warn!("mixer MIDI: cannot save the level ({e})");
+                        Some(Request::MixerNote { input, output, gain_db: Some(g), mute: Some(m) })
+                    })
+                    .collect();
+                if !notes.is_empty() {
+                    self.background(move || {
+                        for req in notes {
+                            if let Err(e) = dc_proto::agent::call(AGENT_SOCKET, &req, Duration::from_secs(2)) {
+                                warn!("mixer MIDI: cannot save the level ({e})");
+                            }
                         }
-                    }
+                    });
                 }
             }
         }
@@ -324,12 +348,17 @@ impl MidiControl {
             *self.learn.lock().unwrap() = None;
             self.cfg.lock().unwrap().map = map.clone();
             pickup.remove(&target);
-            let req = Request::Patch { patch: json!({ "mixer_midi": { "map": map } }) };
-            let saved = dc_proto::agent::call(AGENT_SOCKET, &req, Duration::from_secs(3));
-            self.state.lock().unwrap().learned = Some(match saved {
-                Ok(r) if r.ok => label,
-                Ok(r) => format!("{label} (not saved: {})", r.error.unwrap_or_default()),
-                Err(e) => format!("{label} (not saved: {e})"),
+            self.state.lock().unwrap().learned = Some(label.clone());
+            let state = self.state.clone();
+            self.background(move || {
+                let req = Request::Patch { patch: json!({ "mixer_midi": { "map": map } }) };
+                let err = match dc_proto::agent::call(AGENT_SOCKET, &req, Duration::from_secs(3)) {
+                    Ok(r) if r.ok => return,
+                    Ok(r) => r.error.unwrap_or_default(),
+                    Err(e) => e.to_string(),
+                };
+                warn!("mixer MIDI: {label} not saved: {err}");
+                state.lock().unwrap().learned = Some(format!("{label} (not saved: {err})"));
             });
             return;
         }
@@ -380,12 +409,14 @@ impl MidiControl {
             self.state.lock().unwrap().event = Some(json!({ "seq": dc_core::status::now_ms(), "kind": "route_preset", "name": name }));
             return;
         }
-        let req = Request::MixPresetRecall { name: name.clone() };
-        match dc_proto::agent::call(AGENT_SOCKET, &req, Duration::from_secs(3)) {
-            Ok(r) if r.ok => info!("mixer MIDI: mix preset \"{name}\""),
-            Ok(r) => warn!("mixer MIDI: mix preset \"{name}\": {}", r.error.unwrap_or_default()),
-            Err(e) => warn!("mixer MIDI: mix preset \"{name}\": {e}"),
-        }
+        self.background(move || {
+            let req = Request::MixPresetRecall { name: name.clone() };
+            match dc_proto::agent::call(AGENT_SOCKET, &req, Duration::from_secs(5)) {
+                Ok(r) if r.ok => info!("mixer MIDI: mix preset \"{name}\""),
+                Ok(r) => warn!("mixer MIDI: mix preset \"{name}\": {}", r.error.unwrap_or_default()),
+                Err(e) => warn!("mixer MIDI: mix preset \"{name}\": {e}"),
+            }
+        });
     }
 
     /// Lights mute buttons that are muted (for controllers whose LEDs the host may set).

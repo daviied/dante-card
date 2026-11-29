@@ -279,6 +279,9 @@ fn patch_config(state: &State, patch: &Value) -> Result<Config> {
 
 /// Remembers a live mixer change for the delayed save.
 fn note_mixer(state: &State, t: MixTarget, gain_db: Option<f64>, mute: Option<bool>) {
+    if gain_db.is_none() && mute.is_none() {
+        return;
+    }
     let mut d = state.mixer_dirty.lock().unwrap();
     let mut patch = d.take().map(|(_, p)| p).unwrap_or_else(|| json!({}));
     match t {

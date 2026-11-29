@@ -1,6 +1,6 @@
 // Network first (the server is on the LAN, and this picks up new versions straight away); the
 // cached shell lets the app open and say "server unreachable" when off the network.
-const CACHE = "dante-card-v1";
+const CACHE = "dante-card-v2";
 const SHELL = ["/", "/app.js", "/card.js", "/style.css", "/manifest.webmanifest", "/icon.svg", "/icon-192.png"];
 
 self.addEventListener("install", (e) => {

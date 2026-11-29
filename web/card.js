@@ -127,7 +127,23 @@ $("#card-body").addEventListener("click", async (e) => {
 // ---- Mixer -------------------------------------------------------------------------------
 
 const FADER_MIN = -60;
-const mixerStatus = () => (C.status?.devices?.devices || []).find((d) => d.kind === "mixer")?.mixer;
+const mixerStatus = () => C.live || (C.status?.devices?.devices || []).find((d) => d.kind === "mixer")?.mixer;
+
+// Mixer page: live levels straight from the mixer, 5 times a second (MIDI and OSC moves show
+// at once; the full status comes every 1.5 s).
+async function mixerLive() {
+  clearTimeout(C.liveTimer);
+  if (S.view === "mixer" && !document.hidden && C.config?.mixer?.enabled) {
+    try {
+      C.live = await agent("mixer");
+      updateStrips($("#mixer-body"), C.live);
+    } catch {
+      C.live = null;
+    }
+  } else C.live = null;
+  C.liveTimer = setTimeout(mixerLive, S.view === "mixer" ? 200 : 1000);
+}
+mixerLive();
 
 const midiMap = () => C.status?.devices?.mixer_midi?.map || C.config?.mixer_midi?.map || [];
 const ctlName = (e) => (e.kind === "cc" ? `CC${e.number}` : e.kind === "pb" ? `PB${e.channel + 1}` : `N${e.number}`);
@@ -203,9 +219,16 @@ function renderMixer() {
       mixPresetsCard();
     return;
   }
-  root.querySelector(".card").outerHTML = head;
-  if (!m) return;
-  // Live update: levels from other clients (OSC), meters.
+  const card = root.querySelector(".card");
+  if (card.dataset.html !== head) {
+    card.outerHTML = head;
+    root.querySelector(".card").dataset.html = head;
+  }
+  if (m) updateStrips(root, m);
+}
+
+// Levels from other clients (MIDI, OSC) and meters, without rebuilding the strips.
+function updateStrips(root, m) {
   root.querySelectorAll(".strip").forEach((el) => {
     const k = el.dataset.input;
     const x = stripStatus(m, k);

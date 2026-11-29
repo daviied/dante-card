@@ -240,10 +240,11 @@ details summary { cursor: pointer; color: var(--accent); margin-top: 8px; }
 .bt-row { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: 8px 0; border-top: 1px solid var(--line); }
 .bt-row .actions { margin-top: 0; }
 pre.log { margin: 0; max-height: 65vh; overflow: auto; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.strips { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 4px; }
-.strip { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; display: grid; grid-template-columns: auto auto; grid-template-areas: "label label" "meters fader" "val val" "mute mute"; gap: 8px; justify-items: center; min-width: 110px; }
+.strips { display: flex; flex-wrap: wrap; gap: 10px; }
+#card-body > *, #mixer-body > *, #sources-body > * { flex-shrink: 0; }
+.strip { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; display: grid; grid-template-columns: auto auto; grid-template-areas: "label label" "meters fader" "val val" "mute mute"; gap: 8px; justify-items: center; width: 112px; box-sizing: border-box; }
 .strip[data-input="master"] { border-color: var(--accent); }
-.strip .label { grid-area: label; width: 100%; padding: 4px 6px; text-align: center; }
+.strip .label { grid-area: label; width: 100%; min-width: 0; box-sizing: border-box; padding: 4px 6px; text-align: center; }
 .strip .meters { grid-area: meters; display: flex; gap: 3px; height: 220px; }
 .meter { width: 8px; height: 100%; background: var(--panel-2); border-radius: 3px; position: relative; overflow: hidden; }
 .meter i { position: absolute; bottom: 0; left: 0; right: 0; background: linear-gradient(to top, var(--ok) 70%, var(--pending) 88%, var(--error)); background-size: 100% 220px; background-position: bottom; transition: height .15s; }
@@ -263,7 +264,7 @@ pre.log { margin: 0; max-height: 65vh; overflow: auto; font-size: 12px; white-sp
   .tabs { overflow-x: auto; justify-content: flex-start; }
   .tabs button { flex: 1 0 auto; padding: 10px 8px; font-size: 13px; }
   .strip .meters, .fader { height: 170px; }
-  .strip { min-width: 92px; padding: 8px; }
+  .strip { width: 96px; padding: 8px; }
 }
 
-.strips-head { margin: 14px 0 6px; font-size: 0.95rem; }
+.strips-head { margin: 4px 0 -4px; font-size: 0.95rem; }
