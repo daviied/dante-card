@@ -153,22 +153,23 @@ impl MidiControl {
 
     /// Learn the next control for `target`, or cancel (None).
     pub fn learn(&self, target: Option<String>, action: Option<MidiAction>) -> Result<Value> {
-        let mut l = self.learn.lock().unwrap();
-        *l = match target {
+        let new = match target {
             None => None,
             Some(t) => {
                 mixer_target(&t).ok_or_else(|| anyhow!("no mixer target {t} (1-8 or master)"))?;
                 Some((t, action.unwrap_or(MidiAction::Gain)))
             }
         };
+        // One lock at a time: status() takes them again.
+        *self.learn.lock().unwrap() = new;
         self.state.lock().unwrap().learned = None;
         Ok(self.status())
     }
 
     pub fn status(&self) -> Value {
+        let learning = self.learn.lock().unwrap().clone().map(|(t, a)| json!({ "target": t, "action": a }));
         let st = self.state.lock().unwrap();
         let cfg = self.cfg.lock().unwrap();
-        let learning = self.learn.lock().unwrap().clone().map(|(t, a)| json!({ "target": t, "action": a }));
         json!({
             "enabled": cfg.enabled,
             "device": st.device,
