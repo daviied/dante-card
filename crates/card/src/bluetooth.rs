@@ -24,7 +24,7 @@ use dc_core::inferno::{BT_SLOTS, PID_BT_FIRST};
 use dc_proto::agent::Request;
 use dc_proto::config::{valid_device_name, Config};
 
-use crate::devices::{dante_config, Endpoint, Spec};
+use crate::devices::{relaxed_dante_config, Endpoint, Spec};
 
 /// Names, levels and Dante slots of the paired devices.
 pub const REGISTRY_PATH: &str = "/etc/dante-card/bluetooth.json";
@@ -236,7 +236,7 @@ impl Bluetooth {
                     key: format!("bt:{addr}"),
                     label: e.label.clone(),
                     kind: if phone { "bt_source" } else { "bt_destination" },
-                    dante: dante_config(cfg, &e.name, "Bluetooth audio", PID_BT_FIRST + e.slot, rx, tx),
+                    dante: relaxed_dante_config(cfg, &e.name, "Bluetooth audio", PID_BT_FIRST + e.slot, rx, tx),
                     output: (!phone).then(|| endpoint.clone()),
                     input: phone.then_some(endpoint),
                     mixer: false,

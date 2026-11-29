@@ -90,6 +90,18 @@ pub struct Spec {
     pub level_db: f64,
 }
 
+/// Dante latency at least for devices where a few ms more cost nothing (Bluetooth adds 100 ms
+/// and more, Spotify and the mixer are not live paths). The Pi's CPUs now and then stall for
+/// ~4 ms; with 1 ms each stall is a dropout on these devices' Dante streams.
+pub const RELAXED_LATENCY_NS: u32 = 10_000_000;
+
+/// [`dante_config`] with at least [`RELAXED_LATENCY_NS`].
+pub fn relaxed_dante_config(cfg: &Config, name: &str, model: &str, process_id: u16, rx: usize, tx: usize) -> DanteConfig {
+    let mut d = dante_config(cfg, name, model, process_id, rx, tx);
+    d.latency_ns = d.latency_ns.max(RELAXED_LATENCY_NS);
+    d
+}
+
 /// A Dante device's settings from the shared audio settings.
 pub fn dante_config(cfg: &Config, name: &str, model: &str, process_id: u16, rx: usize, tx: usize) -> DanteConfig {
     DanteConfig {
@@ -131,7 +143,7 @@ fn spotify_spec(cfg: &Config) -> Option<Spec> {
         key: "spotify".into(),
         label: "Spotify".into(),
         kind: "spotify",
-        dante: dante_config(cfg, &s.name, "Spotify", PID_SPOTIFY, 0, 2),
+        dante: relaxed_dante_config(cfg, &s.name, "Spotify", PID_SPOTIFY, 0, 2),
         output: None,
         input: Some(Endpoint { pcm: SPOTIFY_PCM.into(), usb_card: false, gate: None, period: 256, periods: 4, lead_ms: 5.0, bursty: false }),
         mixer: false,
@@ -145,7 +157,7 @@ fn mixer_spec(cfg: &Config) -> Option<Spec> {
         key: "mixer".into(),
         label: "Mixer".into(),
         kind: "mixer",
-        dante: dante_config(cfg, &m.name, "8-input mixer", PID_MIXER, mixer::INPUT_CHANNELS, mixer::OUTPUT_CHANNELS),
+        dante: relaxed_dante_config(cfg, &m.name, "8-input mixer", PID_MIXER, mixer::INPUT_CHANNELS, mixer::OUTPUT_CHANNELS),
         output: None,
         input: None,
         mixer: true,
