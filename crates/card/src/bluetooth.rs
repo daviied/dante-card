@@ -223,10 +223,13 @@ impl Bluetooth {
                     usb_card: false,
                     bursty: true,
                     gate,
-                    period: 256,
+                    // A speaker takes audio in bursts: ~85 ms of buffer keeps it from running dry
+                    // (a Bluetooth speaker adds 100 ms and more of its own anyway).
+                    period: if phone { 256 } else { 1024 },
                     periods: 4,
-                    // A phone sends in packets up to ~35 ms apart; writing this far ahead rides them out.
-                    lead_ms: if phone { 40.0 } else { 0.0 },
+                    // A phone sends in packets up to ~35 ms apart, and late ones come in a bunch;
+                    // writing this far ahead rides them out.
+                    lead_ms: if phone { 80.0 } else { 0.0 },
                 };
                 let (rx, tx) = if phone { (0, 2) } else { (2, 0) };
                 Spec {

@@ -97,6 +97,7 @@ done
 # loopback card. A weekly timer downloads the newest Soloist (each build expires after 90 days).
 id soloist >/dev/null 2>&1 || useradd --system --home-dir /var/lib/soloist --no-create-home --shell /usr/sbin/nologin --groups audio soloist
 install -m 644 "$REPO_DIR/system/dante-card-loopback.conf" /etc/modprobe.d/
+install -D -m 644 "$REPO_DIR/system/bluealsa-realtime.conf" /etc/systemd/system/bluealsa.service.d/50-dante-card.conf
 echo snd-aloop > /etc/modules-load.d/dante-card-loopback.conf
 modprobe snd-aloop || true
 install -d /etc/dante-card/spotify/pipewire/pipewire.conf.d /etc/dante-card/spotify/wireplumber/wireplumber.conf.d
