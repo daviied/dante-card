@@ -90,13 +90,16 @@ async function act(fn, okMessage) {
   } catch (e) {
     toast(e.message, true);
   }
-  poll(true);
+  // Now, and once more when the device has taken the change.
+  poll().then(() => {
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(poll, 400);
+  });
 }
 
 let pollTimer = null;
-async function poll(now = false) {
+async function poll() {
   clearTimeout(pollTimer);
-  if (now) await new Promise((r) => setTimeout(r, 150));
   try {
     const data = await api(`/api/state?since=${S.version}`);
     if (!data.unchanged) {

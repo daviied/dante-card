@@ -409,18 +409,33 @@ fn sync_spotify(cfg: &Config) {
     }
 }
 
-fn unit_state(unit: &str) -> String {
-    Command::new("systemctl")
-        .args(["is-active", unit])
+/// Every service's state from one `systemctl` run (it prints one line per unit, in order),
+/// kept for a second: each open page asks every 1.5 s.
+fn service_states() -> serde_json::Map<String, Value> {
+    static CACHE: Mutex<Option<(Instant, serde_json::Map<String, Value>)>> = Mutex::new(None);
+    let mut c = CACHE.lock().unwrap();
+    if let Some((at, m)) = &*c {
+        if at.elapsed() < Duration::from_secs(1) {
+            return m.clone();
+        }
+    }
+    let out = Command::new("systemctl")
+        .arg("is-active")
+        .args(SERVICES.iter().map(|(_, u)| *u))
         .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .unwrap_or_else(|_| "unknown".into())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    let mut lines = out.lines();
+    let m: serde_json::Map<String, Value> =
+        SERVICES.iter().map(|(s, _)| (s.to_string(), lines.next().unwrap_or("unknown").trim().into())).collect();
+    *c = Some((Instant::now(), m.clone()));
+    m
 }
 
 /// Everything the web UI shows, in one object.
 fn status() -> Value {
     let read = |s: &str| dc_core::status::read(&agent::status_path(s), 5000).unwrap_or(Value::Null);
-    let services: serde_json::Map<String, Value> = SERVICES.iter().map(|(s, u)| (s.to_string(), unit_state(u).into())).collect();
+    let services = service_states();
     json!({
         "bridge": read("bridge"),
         "devices": read("devices"),

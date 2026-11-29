@@ -11,9 +11,8 @@ function cardActive() {
   return S.view in CARD_VIEWS || S.view === "presets";
 }
 
-async function cardPoll(now = false) {
+async function cardPoll() {
   clearTimeout(C.timer);
-  if (now) await new Promise((r) => setTimeout(r, 300));
   try {
     C.status = await agent("status");
     if (!C.config) C.config = await agent("get_config");
@@ -35,7 +34,11 @@ async function cardAct(fn, okMessage) {
     toast(e.message, true);
   }
   C.config = null;
-  cardPoll(true);
+  // Now, and once more when the services have taken the change.
+  cardPoll().then(() => {
+    clearTimeout(C.timer);
+    C.timer = setTimeout(cardPoll, 400);
+  });
 }
 
 const patch = (p, msg = "Saved") => cardAct(() => agent("patch", { patch: p }), msg);
