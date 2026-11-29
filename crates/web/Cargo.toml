@@ -20,3 +20,6 @@ if-addrs = "0.13"
 # Must be >= 0.13: older versions match SRV host names case-sensitively and miss Inferno devices.
 mdns-sd = "0.21"
 tiny_http = "0.12"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

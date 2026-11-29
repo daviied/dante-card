@@ -490,6 +490,7 @@ dependencies = [
  "gethostname",
  "getrandom 0.2.17",
  "if-addrs 0.13.4",
+ "libc",
  "log",
  "mdns-sd",
  "serde",

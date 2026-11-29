@@ -100,6 +100,30 @@ fn start_midi_presets(hub: Arc<hub::Hub>) {
   });
 }
 
+/// Replies go out at once. Without TCP_NODELAY (which accepted sockets take from the listener
+/// on Linux) the end of each API reply waits for the browser's delayed ACK, about 70 ms.
+#[cfg(unix)]
+fn no_delay(l: &std::net::TcpListener) {
+  use std::os::fd::AsRawFd;
+  let on: libc::c_int = 1;
+  // SAFETY: a valid socket and a c_int option of the size given.
+  let r = unsafe {
+    libc::setsockopt(
+      l.as_raw_fd(),
+      libc::IPPROTO_TCP,
+      libc::TCP_NODELAY,
+      (&on as *const libc::c_int).cast(),
+      std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+    )
+  };
+  if r != 0 {
+    log::warn!("TCP_NODELAY: {}", std::io::Error::last_os_error());
+  }
+}
+
+#[cfg(not(unix))]
+fn no_delay(_: &std::net::TcpListener) {}
+
 fn main() -> Result<()> {
   env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,mdns_sd=warn")).init();
   let args = Args::parse();
@@ -145,7 +169,9 @@ fn main() -> Result<()> {
     ips,
     allowed_hosts: args.allow_hosts,
   });
-  let server = tiny_http::Server::http(args.http).map_err(|e| anyhow::anyhow!("HTTP on {}: {e}", args.http))?;
+  let listener = std::net::TcpListener::bind(args.http).with_context(|| format!("HTTP on {}", args.http))?;
+  no_delay(&listener);
+  let server = tiny_http::Server::from_listener(listener, None).map_err(|e| anyhow::anyhow!("HTTP on {}: {e}", args.http))?;
   log::info!("web app on http://{}/", args.http);
   web::serve(server, ctx);
   Ok(())
