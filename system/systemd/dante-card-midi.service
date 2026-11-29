@@ -1,0 +1,16 @@
+[Unit]
+Description=Dante Card network MIDI (RTP-MIDI) for the console's MIDI port
+Wants=network-online.target
+After=network-online.target sound.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/local/bin/dante-card midi
+Environment=RUST_LOG=info
+Restart=always
+RestartSec=2
+LimitRTPRIO=95
+CPUAffinity=0-2
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,28 @@
+[Unit]
+Description=Dante Card Spotify Connect (Spotify Soloist)
+Documentation=https://developer.spotify.com/documentation/soloist
+Requires=dante-card-spotify-pipewire.service dante-card-spotify-wireplumber.service
+After=dante-card-spotify-wireplumber.service network-online.target
+Wants=network-online.target
+
+[Service]
+# The agent writes the name and API key here and enables or disables this service.
+EnvironmentFile=-/etc/dante-card/spotify.env
+Environment=XDG_RUNTIME_DIR=/run/dante-card-spotify XDG_CONFIG_HOME=/etc/dante-card/spotify
+ExecCondition=/bin/sh -c 'test -n "$${SOLOIST_API_KEY}"'
+# Plays into PipeWire's loopback sink; dante-card-devices reads the other side as the "Spotify" Dante device.
+ExecStart=/usr/local/bin/soloist --device-name ${SPOTIFY_NAME} --api-key ${SOLOIST_API_KEY} --data-dir /var/lib/soloist --cache-dir /var/cache/soloist --cache-size 500 --pipewire-device dante-spotify
+User=soloist
+Group=soloist
+StateDirectory=soloist
+CacheDirectory=soloist
+RuntimeDirectory=dante-card-spotify
+RuntimeDirectoryPreserve=yes
+# Off the core kept for the console bridge.
+CPUAffinity=0-2
+Nice=5
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

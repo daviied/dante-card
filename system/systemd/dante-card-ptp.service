@@ -1,0 +1,18 @@
+[Unit]
+Description=Dante Card clock: console, Pi or another Dante leader (relays Statime or leads)
+Wants=network-online.target statime.service
+After=network-online.target dante-card-clock.service
+StartLimitIntervalSec=0
+
+[Service]
+# Owns /tmp/ptp-usrvclock for the Dante devices; follows the clock settings live.
+ExecStart=/usr/local/bin/dante-card ptp
+Environment=RUST_LOG=info
+Restart=always
+RestartSec=2
+LimitRTPRIO=95
+CPUAffinity=0-2
+PrivateTmp=no
+
+[Install]
+WantedBy=multi-user.target

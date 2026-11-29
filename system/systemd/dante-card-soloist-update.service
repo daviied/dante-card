@@ -1,0 +1,8 @@
+[Unit]
+Description=Download the newest Spotify Soloist build (builds expire after 90 days)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/dante-card-soloist-update

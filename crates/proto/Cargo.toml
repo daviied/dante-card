@@ -1,0 +1,11 @@
+[package]
+name = "dc-proto"
+description = "Settings and agent protocol types shared by the native services and the web container"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

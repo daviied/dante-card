@@ -1,0 +1,21 @@
+[Unit]
+Description=Dante Card: X32 Dante device, bridged to the console's X-USB card
+Wants=network-online.target dante-card-ptp.service
+After=network-online.target dante-card-ptp.service sound.target
+# Keep retrying while the console is off or unplugged.
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/local/bin/dante-card bridge
+Environment=RUST_LOG=info
+Restart=always
+RestartSec=2
+TimeoutStopSec=8
+LimitRTPRIO=95
+LimitMEMLOCK=infinity
+Nice=-10
+# Inferno talks to the clock through sockets in /tmp, so it must see the real /tmp.
+PrivateTmp=no
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,25 @@
+# Statime (Inferno fork, branch inferno-dev) as a PTPv1 follower of the Dante clock leader.
+# It exports the media clock to Inferno over the usrvclock socket (/tmp/ptp-usrvclock).
+# install.sh copies this to /etc/dante-card/statime.toml and fills in the interface.
+
+loglevel = "info"
+
+sdo-id = 0
+domain = 0
+# Never win the leader election against real Dante gear (they use 249 or lower).
+priority1 = 251
+
+# Discipline a virtual clock instead of the system clock, so NTP/system time is left alone.
+virtual-system-clock = true
+virtual-system-clock-base = "monotonic_raw"
+usrvclock-export = true
+# dante-card-ptp relays this to Inferno's socket (/tmp/ptp-usrvclock), or leads in its place.
+usrvclock-path = "/run/statime/usrvclock"
+
+[[port]]
+interface = "@INTERFACE@"
+network-mode = "ipv4"
+# "auto" uses the Pi 5's Ethernet PTP hardware clock (/dev/ptp0) for timestamps, and falls back
+# to software timestamps on boards without one (e.g. Pi 4).
+hardware-clock = "auto"
+protocol-version = "PTPv1"

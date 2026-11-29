@@ -1,0 +1,15 @@
+[Unit]
+Description=Dante Card agent: settings, status and control for the web container
+After=local-fs.target
+
+[Service]
+# Serves /run/dante-card/agent.sock (group dante-card) and writes /etc/dante-card.
+ExecStart=/usr/local/bin/dante-card agent
+Environment=RUST_LOG=info
+Restart=always
+RestartSec=2
+CPUAffinity=0-2
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

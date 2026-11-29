@@ -1,0 +1,21 @@
+[Unit]
+Description=Dante Card: USB audio card, Spotify, Bluetooth and mixer Dante devices
+Wants=network-online.target dante-card-ptp.service bluetooth.service bluealsa.service
+After=network-online.target dante-card-ptp.service sound.target bluetooth.service bluealsa.service
+StartLimitIntervalSec=0
+
+[Service]
+# Follows the settings file by itself. Holds the Bluetooth pairing agent, so it runs as root.
+ExecStart=/usr/local/bin/dante-card devices
+Environment=RUST_LOG=info
+Restart=always
+RestartSec=2
+TimeoutStopSec=8
+LimitRTPRIO=95
+LimitMEMLOCK=infinity
+# Off the core kept for the console bridge.
+CPUAffinity=0-2
+PrivateTmp=no
+
+[Install]
+WantedBy=multi-user.target

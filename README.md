@@ -19,8 +19,37 @@ Raspberry Pi 5 as a Dante card for the Behringer X32 (X-USB).
 14. Simple mixer, up to 4 stereo inputs, output on a "Mixer" Dante device
 
 ## Layout
-- Audio engine: native systemd services on the Pi (real-time core).
-- Web UI + Dante Controller: Docker container `ghcr.io/daviied/dante-card`.
+- Audio engine: native systemd services on the Pi (`dante-card` binary; real-time core 3).
+- Web app (Dante Controller, presets, clock, mixer, sources) and OSC server: Docker container
+  `ghcr.io/daviied/dante-card-web`. It talks to the native agent through `/run/dante-card/agent.sock`.
+
+## Install
+1. Pi 5, 64-bit Ubuntu Server or Raspberry Pi OS Lite, wired Ethernet on the Dante network.
+2. On the Pi: `git clone https://github.com/daviied/dante-card && cd dante-card && sudo ./scripts/install.sh`
+   (builds Statime and `dante-card`, installs the services, reboot once for the CPU isolation).
+3. Web app: paste `docker-compose.yml` into CasaOS (or `docker compose up -d` with a `.env`
+   made from `.env.example`). Set `DANTE_CARD_PASSWORD`. If the repository is private, run
+   `docker login ghcr.io` on the Pi first (a token with `read:packages`).
+4. Open `http://<pi>:8080/`. To install it as an app, open it over HTTPS through your reverse proxy
+   and add its domain to `DANTE_CARD_ALLOW_HOSTS`.
+
+## OSC (UDP 9000)
+| Address | Arguments | Action |
+|---|---|---|
+| `/dc/preset/recall` | name or number | Recall a routing preset |
+| `/dc/preset/save` | name | Save the current routing |
+| `/dc/route` | rx device, rx channel, tx device, tx channel | Make a route (channels: name or number) |
+| `/dc/unroute` | rx device, rx channel | Clear a route |
+| `/dc/clock/mode` | `auto` / `manual` | Clock mode |
+| `/dc/clock/source` | `console` / `pi` / `dante` | Clock source (sets manual) |
+| `/dc/mixer/{1-4,master}/gain` | dB | Mixer level |
+| `/dc/mixer/{1-4,master}/mute` | 0 / 1 | Mixer mute |
+| `/dc/mixer/enabled`, `/dc/spotify` | 0 / 1 | Turn the mixer or Spotify on or off |
+| `/dc/status` | | Send all feedback now |
+
+Senders get feedback for 10 minutes after their last message: `/dc/preset/current`,
+`/dc/clock/mode`, `/dc/clock/source`, `/dc/clock/active`, `/dc/console`, the mixer values, and
+`/dc/error` when a command fails.
 
 Design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 

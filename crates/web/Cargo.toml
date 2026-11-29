@@ -1,0 +1,22 @@
+[package]
+name = "dante-card-web"
+description = "Web UI, Dante Controller, routing presets and OSC server of the Dante Card (runs in Docker)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dc-proto.workspace = true
+anyhow.workspace = true
+env_logger.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+clap = { workspace = true, features = ["env"] }
+gethostname = "0.4"
+getrandom = "0.2"
+if-addrs = "0.13"
+# Must be >= 0.13: older versions match SRV host names case-sensitively and miss Inferno devices.
+mdns-sd = "0.21"
+tiny_http = "0.12"

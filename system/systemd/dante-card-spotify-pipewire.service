@@ -1,0 +1,22 @@
+[Unit]
+Description=PipeWire for Dante Card Spotify (loopback sink only)
+PartOf=dante-card-spotify.service
+StopWhenUnneeded=yes
+After=sound.target
+
+[Service]
+# Own config home: only the loopback sink, no other card is touched.
+Environment=XDG_RUNTIME_DIR=/run/dante-card-spotify XDG_CONFIG_HOME=/etc/dante-card/spotify
+ExecStart=/usr/bin/pipewire
+User=soloist
+Group=soloist
+SupplementaryGroups=audio
+RuntimeDirectory=dante-card-spotify
+RuntimeDirectoryPreserve=yes
+# Realtime, but below the Dante devices' audio threads.
+LimitRTPRIO=50
+LimitNICE=-11
+LimitMEMLOCK=infinity
+CPUAffinity=0-2
+Restart=always
+RestartSec=2

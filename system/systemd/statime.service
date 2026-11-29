@@ -1,0 +1,17 @@
+[Unit]
+Description=Statime PTPv1 follower (Dante media clock, relayed by dante-card-ptp)
+Wants=network-online.target
+After=network-online.target dante-card-clock.service
+
+[Service]
+ExecStart=/usr/local/bin/statime -c /etc/dante-card/statime.toml
+# Holds its clock socket (usrvclock-path in statime.toml).
+RuntimeDirectory=statime
+Restart=always
+RestartSec=2
+CPUSchedulingPolicy=fifo
+CPUSchedulingPriority=60
+CPUAffinity=0-2
+
+[Install]
+WantedBy=multi-user.target

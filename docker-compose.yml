@@ -1,0 +1,47 @@
+# Paste into CasaOS (App Store > Custom Install > Import), or run `docker compose up -d`
+# next to a .env file (see .env.example). Run scripts/install.sh on the Pi first: the web app
+# controls the native services through /run/dante-card/agent.sock.
+name: dante-card
+services:
+  dante-card-web:
+    image: ghcr.io/daviied/dante-card-web:latest
+    container_name: dante-card-web
+    restart: unless-stopped
+    # Host networking: mDNS discovery, Dante's UDP control replies and OSC feedback need it.
+    network_mode: host
+    environment:
+      # REQUIRED. Set your own; the app refuses to start with "change-me".
+      DANTE_CARD_PASSWORD: ${DANTE_CARD_PASSWORD:-change-me}
+      # Domain(s) of your reverse proxy, comma-separated ("*" = any host name).
+      DANTE_CARD_ALLOW_HOSTS: ${DANTE_CARD_ALLOW_HOSTS:-}
+      DANTE_CARD_HTTP: ${DANTE_CARD_HTTP:-0.0.0.0:8080}
+      # OSC for Home Assistant / Companion (UDP), or "off".
+      DANTE_CARD_OSC: ${DANTE_CARD_OSC:-0.0.0.0:9000}
+      # Only take OSC from these IPs, comma-separated (empty = any). Set this if 9000 is reachable from outside.
+      DANTE_CARD_OSC_ALLOW: ${DANTE_CARD_OSC_ALLOW:-}
+      # Dante devices on other subnets, as IP or IP:PORT, comma-separated.
+      DANTE_CARD_DEVICES: ${DANTE_CARD_DEVICES:-}
+      # The host's dante-card group id (install.sh prints it).
+      DANTE_CARD_GID: ${DANTE_CARD_GID:-2390}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - /DATA/AppData/dante-card-web:/data
+      - /run/dante-card:/run/dante-card
+    # Off core 3 (the console bridge's audio core) and small.
+    cpuset: "0-2"
+    cpus: 0.5
+    mem_limit: 128m
+    x-casaos:
+      architectures: [arm64, amd64]
+      main: dante-card-web
+      category: Utilities
+      title:
+        en_us: Dante Card
+      tagline:
+        en_us: Dante card for the X32
+      description:
+        en_us: Dante Controller, routing presets, clock, mixer, Bluetooth, Spotify and OSC control for the Dante Card.
+      icon: https://raw.githubusercontent.com/daviied/dante-card/main/web/icon-192.png
+      port_map: "8080"
+      scheme: http
+      index: /

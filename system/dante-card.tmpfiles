@@ -1,0 +1,3 @@
+# Status files and sockets of the Dante Card services. The web container mounts this folder
+# and joins group dante-card to reach agent.sock (the only file it can open here).
+d /run/dante-card 0750 root dante-card -

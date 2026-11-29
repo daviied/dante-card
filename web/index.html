@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Dante Card</title>
+  <meta name="description" content="Dante card for the X32: routing, clock, mixer and sources">
+  <meta name="theme-color" content="#111827">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Dante Card">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="brand"><img src="/icon.svg" alt="" width="26" height="26"><span>Dante Card</span></div>
+    <nav class="tabs" id="tabs">
+      <button data-view="card">Card</button>
+      <button data-view="matrix">Matrix</button>
+      <button data-view="patch">Patch</button>
+      <button data-view="mixer">Mixer</button>
+      <button data-view="sources">Sources</button>
+      <button data-view="devices">Network</button>
+      <button data-view="presets">Presets</button>
+    </nav>
+    <div class="bar-right">
+      <button id="install" class="btn small accent" hidden>Install app</button>
+      <span id="conn" class="conn" title="Server connection"></span>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" hidden></div>
+
+  <main>
+    <section id="view-card" class="view"><div id="card-body"></div></section>
+    <section id="view-mixer" class="view"><div id="mixer-body"></div></section>
+    <section id="view-sources" class="view"><div id="sources-body"></div></section>
+
+    <section id="view-matrix" class="view">
+      <div class="toolbar">
+        <input id="matrix-filter" type="search" placeholder="Filter devices or channels" autocomplete="off">
+        <span class="hint">Click a crosspoint to route TX (columns) to RX (rows). Click device names to fold.</span>
+      </div>
+      <div class="scroller" id="matrix-scroller"><table class="matrix" id="matrix"></table></div>
+    </section>
+
+    <section id="view-patch" class="view">
+      <div class="chips" id="patch-devices"></div>
+      <div class="toolbar">
+        <button class="btn" id="patch-range">Patch a range…</button>
+        <button class="btn danger-ghost" id="patch-clear">Clear all on this device</button>
+      </div>
+      <ul class="rx-list" id="patch-list"></ul>
+    </section>
+
+    <section id="view-devices" class="view">
+      <div id="device-list" class="cards"></div>
+      <div class="card">
+        <h3>Add a device by address</h3>
+        <p class="muted">For devices that mDNS can't find (another subnet). Port 4440 unless you give one.</p>
+        <form id="add-device" class="row">
+          <input name="address" placeholder="192.168.1.50 or 192.168.1.50:4440" required>
+          <button class="btn accent">Add</button>
+        </form>
+      </div>
+      <div class="card" id="app-card"></div>
+    </section>
+
+    <section id="view-presets" class="view">
+      <div class="card">
+        <h3>Save current routing</h3>
+        <form id="save-preset" class="row">
+          <input name="name" placeholder="Preset name, e.g. Sunday service" required maxlength="64">
+          <button class="btn accent">Save</button>
+        </form>
+        <div id="preset-devices" class="checks"></div>
+      </div>
+      <div id="preset-list" class="cards"></div>
+    </section>
+  </main>
+
+  <div id="login" class="login" hidden>
+    <form id="login-form" class="card">
+      <h3><img src="/icon.svg" alt="" width="28" height="28"> Dante Card</h3>
+      <input name="password" type="password" placeholder="Password" autocomplete="current-password" required autofocus>
+      <button class="btn accent">Log in</button>
+      <p id="login-error" class="error-text" hidden></p>
+    </form>
+  </div>
+
+  <dialog id="sheet" class="sheet"></dialog>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+  <script src="/card.js"></script>
+</body>
+</html>

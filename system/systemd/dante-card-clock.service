@@ -1,0 +1,16 @@
+[Unit]
+Description=Set the wall clock once at boot, before the audio clock starts (Dante Card)
+Wants=network-online.target
+After=network-online.target
+# The wall clock is only ever stepped before these start.
+Before=statime.service dante-card-ptp.service dante-card-bridge.service dante-card-devices.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/dante-card/wallclock boot
+ExecStop=/usr/local/lib/dante-card/wallclock save
+TimeoutStartSec=30
+
+[Install]
+WantedBy=multi-user.target
