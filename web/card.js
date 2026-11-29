@@ -8,7 +8,7 @@ const CARD_VIEWS = { card: renderCard, mixer: renderMixer, sources: renderSource
 const agent = (op, args = {}) => api("/api/card", { op, ...args });
 
 function cardActive() {
-  return S.view in CARD_VIEWS;
+  return S.view in CARD_VIEWS || S.view === "presets";
 }
 
 async function cardPoll(now = false) {
@@ -18,7 +18,8 @@ async function cardPoll(now = false) {
     C.status = await agent("status");
     if (!C.config) C.config = await agent("get_config");
     if (S.view === "sources") C.bt = await agent("bt_list").catch((e) => ({ error: e.message }));
-    if (cardActive()) CARD_VIEWS[S.view]();
+    if (S.view in CARD_VIEWS) CARD_VIEWS[S.view]();
+    else if (S.view === "presets") renderPresets();
   } catch (e) {
     if (!$("#login").hidden) return;
     if (cardActive()) $(`#view-${S.view} .card-err`)?.replaceChildren(e.message);
@@ -131,11 +132,37 @@ const mixerStatus = () => (C.status?.devices?.devices || []).find((d) => d.kind 
 const midiMap = () => C.status?.devices?.mixer_midi?.map || C.config?.mixer_midi?.map || [];
 const ctlName = (e) => (e.kind === "cc" ? `CC${e.number}` : e.kind === "pb" ? `PB${e.channel + 1}` : `N${e.number}`);
 
-function learnBtn(key, action) {
-  const m = midiMap().find((e) => e.target === String(key) && e.action === action);
+// A MIDI learn button: for a strip (key = "1".."8"/"master"), or a preset (action
+// "route_preset"/"mix_preset" and its name).
+function learnBtn(key, action, preset = null) {
+  const t = preset ? "" : String(key);
+  const m = midiMap().find((e) => e.target === t && e.action === action && (e.preset || null) === preset);
   const l = C.status?.devices?.mixer_midi?.learning;
-  const on = l && l.target === String(key) && l.action === action;
-  return `<button class="btn link learn ${on ? "on" : ""}" data-learn="${key}" data-action="${action}" title="Learn a MIDI ${action === "gain" ? "fader or knob" : "button"}">${on ? "move it…" : m ? ctlName(m) : action === "gain" ? "MIDI fader" : "MIDI mute"}</button>`;
+  const on = l && l.target === t && l.action === action && (l.preset || null) === preset;
+  const idle = action === "gain" ? "MIDI fader" : action === "mute" ? "MIDI mute" : "MIDI button";
+  return `<button class="btn link learn ${on ? "on" : ""}" data-learn="${esc(t)}" data-action="${action}" ${preset ? `data-preset="${esc(preset)}"` : ""} title="Learn a MIDI ${action === "gain" ? "fader or knob" : "button"}">${on ? "press it…" : m ? ctlName(m) : idle}</button>`;
+}
+
+function learnClick(lb) {
+  const l = C.status?.devices?.mixer_midi?.learning;
+  const preset = lb.dataset.preset || null;
+  const same = l && l.target === lb.dataset.learn && l.action === lb.dataset.action && (l.preset || null) === preset;
+  return cardAct(() => agent("mixer_learn", same ? {} : { target: lb.dataset.learn || null, action: lb.dataset.action, preset }));
+}
+
+function learningText(l) {
+  if (l.action === "route_preset") return `Press a button for routing preset “${esc(l.preset)}”…`;
+  if (l.action === "mix_preset") return `Press a button for mix preset “${esc(l.preset)}”…`;
+  return `Move a ${l.action === "gain" ? "fader or knob" : "button"} for ${targetName(l.target)}…`;
+}
+
+// Strip keys: "1".."8" inputs, "master", "out1".."out4" outputs.
+const targetName = (k) => (k === "master" ? "Master" : String(k).startsWith("out") ? "Out " + esc(String(k).slice(3)) : "Input " + esc(k));
+const targetArgs = (k) => (k === "master" ? { input: null } : String(k).startsWith("out") ? { output: +String(k).slice(3) } : { input: +k });
+function stripStatus(m, k) {
+  if (k === "master") return { gain_db: m.master_db, mute: m.master_mute, peak_db: m.out_peak_db };
+  if (k.startsWith("out")) return m.outputs?.[+k.slice(3) - 1];
+  return m.inputs?.[k - 1];
 }
 
 function strip(key, label, gain, mute, peaks) {
@@ -160,16 +187,20 @@ function renderMixer() {
     return;
   }
   const head = `<div class="card"><h3>Mixer device <span class="tag ${cfg.enabled ? "good" : ""}">${cfg.enabled ? "on" : "off"}</span></h3>
-    <p class="meta">8 stereo inputs mixed to one stereo Dante output (Dante device “${esc(cfg.name)}”), for when no console is connected. Route sources to its inputs and its output to the USB card or a Bluetooth speaker.</p>
+    <p class="meta">8 stereo inputs mixed to one stereo mix (Dante device “${esc(cfg.name)}”), for when no console is connected. The mix goes to 4 stereo Dante outputs, each with its own level and mute. Route sources to its inputs and its outputs to the USB card, a Bluetooth speaker or other Dante devices.</p>
     <div class="actions"><button class="btn small ${cfg.enabled ? "" : "accent"}" id="mixer-toggle">${cfg.enabled ? "Turn off" : "Turn on"}</button>${m?.late_blocks ? `<span class="tag bad">${m.late_blocks} late blocks</span>` : ""}</div>
     ${midiCard()}</div>`;
-  const sig = `${cfg.enabled}|${JSON.stringify(midiMap())}|${JSON.stringify(C.status?.devices?.mixer_midi?.learning || null)}`;
+  const sig = `${cfg.enabled}|${JSON.stringify(midiMap())}|${JSON.stringify(C.status?.devices?.mixer_midi?.learning || null)}|${JSON.stringify(C.config?.mixer_presets || [])}`;
   if (!root.querySelector(".strips") || root.dataset.sig !== sig) {
     root.dataset.sig = sig;
     const src = m || cfg;
     const strips = (src.inputs || []).map((x, i) => strip(i + 1, cfg.inputs[i]?.label || `Input ${i + 1}`, x.gain_db, x.mute, x.peak_db || [null, null]));
     strips.push(strip("master", "Master", src.master_db, src.master_mute, m?.out_peak_db || [null, null]));
-    root.innerHTML = head + (cfg.enabled ? `<div class="strips">${strips.join("")}</div>` : "");
+    const outs = (src.outputs || []).map((x, o) => strip(`out${o + 1}`, cfg.outputs?.[o]?.label || `Out ${o + 1}`, x.gain_db, x.mute, x.peak_db || [null, null]));
+    root.innerHTML =
+      head +
+      (cfg.enabled ? `<div class="strips">${strips.join("")}</div><h3 class="strips-head">Outputs <span class="muted">(Dante channels ${outs.map((_, o) => `${2 * o + 1}-${2 * o + 2}`).join(", ")})</span></h3><div class="strips">${outs.join("")}</div>` : "") +
+      mixPresetsCard();
     return;
   }
   root.querySelector(".card").outerHTML = head;
@@ -177,7 +208,7 @@ function renderMixer() {
   // Live update: levels from other clients (OSC), meters.
   root.querySelectorAll(".strip").forEach((el) => {
     const k = el.dataset.input;
-    const x = k === "master" ? { gain_db: m.master_db, mute: m.master_mute, peak_db: m.out_peak_db } : m.inputs[k - 1];
+    const x = stripStatus(m, k);
     if (!x) return;
     const fader = el.querySelector(".fader");
     if (document.activeElement !== fader && Date.now() - (+el.dataset.moved || 0) > 1500) {
@@ -199,7 +230,7 @@ const sendLevel = (() => {
       if (pending[key] === undefined) { last[key] = null; return; }
       const g = pending[key];
       delete pending[key];
-      agent("mixer", { input: key === "master" ? null : +key, gain_db: g }).catch((e) => toast(e.message, true));
+      agent("mixer", { ...targetArgs(key), gain_db: g }).catch((e) => toast(e.message, true));
       last[key] = setTimeout(flush, 60);
     };
     flush();
@@ -220,6 +251,32 @@ $("#mixer-body").addEventListener("dblclick", (e) => {
   e.target.value = 0;
   e.target.dispatchEvent(new Event("input", { bubbles: true }));
 });
+function mixPresetsCard() {
+  const list = C.config?.mixer_presets || [];
+  return `<div class="card"><h3>Mix presets</h3>
+    <p class="meta">Saved levels and mutes of all 8 inputs, the master and the 4 outputs. Recall from here, from OSC (/dc/mixpreset/recall) or with a learned MIDI button.</p>
+    <form class="row" id="mixpreset-save"><input name="name" placeholder="Preset name, e.g. Background music" maxlength="64" required><button class="btn small accent">Save current levels</button></form>
+    <div class="bt-list">${list.map((p, i) => `<div class="bt-row"><span><b>${i + 1}. ${esc(p.name)}</b></span><span class="actions">
+      <button class="btn small accent" data-mixpreset="${esc(p.name)}" data-op="recall">Recall</button>
+      ${learnBtn("", "mix_preset", p.name)}
+      <button class="btn small" data-mixpreset="${esc(p.name)}" data-op="save">Update</button>
+      <button class="btn small danger-ghost" data-mixpreset="${esc(p.name)}" data-op="delete">Delete</button></span></div>`).join("") || '<p class="muted">No mix presets yet.</p>'}</div></div>`;
+}
+
+$("#mixer-body").addEventListener("submit", (e) => {
+  if (e.target.id !== "mixpreset-save") return;
+  e.preventDefault();
+  const name = e.target.name.value.trim();
+  if (!name) return;
+  cardAct(() => agent("mix_preset_save", { name }), `Saved ${name}`);
+});
+
+// Routing presets page: MIDI buttons.
+$("#preset-list").addEventListener("click", (e) => {
+  const lb = e.target.closest("[data-learn]");
+  if (lb) learnClick(lb);
+});
+
 function midiCard() {
   const mm = C.status?.devices?.mixer_midi;
   const on = C.config?.mixer_midi?.enabled !== false;
@@ -228,7 +285,7 @@ function midiCard() {
   const n = (mm.map || []).length;
   return `<div class="midi-line">
     <b>MIDI controller</b> ${!on ? '<span class="tag">off</span>' : mm.device ? `<span class="tag good">${esc(mm.name)}</span>` : `<span class="tag bad">${esc(mm.error || "not found")}</span>`}
-    ${learning ? `<span class="tag pending-tag">Move a ${learning.action === "gain" ? "fader or knob" : "button"} for ${learning.target === "master" ? "Master" : "Input " + esc(learning.target)}…</span> <button class="btn link" id="learn-cancel">Cancel</button>` : mm.learned ? `<span class="muted">Learned ${esc(mm.learned)}</span>` : ""}
+    ${learning ? `<span class="tag pending-tag">${learningText(learning)}</span> <button class="btn link" id="learn-cancel">Cancel</button>` : mm.learned ? `<span class="muted">Learned ${esc(mm.learned)}</span>` : ""}
     <span class="muted">${n} control${n === 1 ? "" : "s"} mapped${mm.last ? ` · last: ${esc(mm.last)}` : ""}</span>
     <span class="actions">
       <button class="btn small" id="midi-toggle">${on ? "Turn MIDI off" : "Turn MIDI on"}</button>
@@ -244,10 +301,13 @@ $("#mixer-body").addEventListener("click", (e) => {
   if (e.target.id === "midi-clear") return confirm("Clear every MIDI mapping?") && patch({ mixer_midi: { map: [] } }, "MIDI map cleared");
   if (e.target.id === "learn-cancel") return cardAct(() => agent("mixer_learn", {}));
   const lb = e.target.closest("[data-learn]");
-  if (lb) {
-    const l = C.status?.devices?.mixer_midi?.learning;
-    const same = l && l.target === lb.dataset.learn && l.action === lb.dataset.action;
-    return cardAct(() => agent("mixer_learn", same ? {} : { target: lb.dataset.learn, action: lb.dataset.action }));
+  if (lb) return learnClick(lb);
+  const mp = e.target.closest("[data-mixpreset]");
+  if (mp) {
+    const name = mp.dataset.mixpreset;
+    if (mp.dataset.op === "recall") return cardAct(() => agent("mix_preset_recall", { name }), `Recalled ${name}`);
+    if (mp.dataset.op === "save") return confirm(`Replace “${name}” with the current levels?`) && cardAct(() => agent("mix_preset_save", { name }), "Saved");
+    if (mp.dataset.op === "delete") return confirm(`Delete mix preset “${name}”?`) && cardAct(() => agent("mix_preset_delete", { name }), "Deleted");
   }
   const b = e.target.closest(".mute");
   if (!b) return;
@@ -256,19 +316,21 @@ $("#mixer-body").addEventListener("click", (e) => {
   b.classList.toggle("on", on);
   el.dataset.moved = Date.now();
   const k = el.dataset.input;
-  agent("mixer", { input: k === "master" ? null : +k, mute: on }).catch((ex) => toast(ex.message, true));
+  agent("mixer", { ...targetArgs(k), mute: on }).catch((ex) => toast(ex.message, true));
 });
 $("#mixer-body").addEventListener("change", (e) => {
   if (!e.target.classList.contains("label")) return;
-  const i = +e.target.closest(".strip").dataset.input - 1;
+  const k = e.target.closest(".strip").dataset.input;
+  const list = k.startsWith("out") ? "outputs" : "inputs";
+  const i = +(list === "outputs" ? k.slice(3) : k) - 1;
   const m = mixerStatus();
-  const inputs = C.config.mixer.inputs.map((x, n) => ({
+  const faders = (C.config.mixer[list] || []).map((x, n) => ({
     ...x,
-    gain_db: m?.inputs[n]?.gain_db ?? x.gain_db,
-    mute: m?.inputs[n]?.mute ?? x.mute,
+    gain_db: m?.[list]?.[n]?.gain_db ?? x.gain_db,
+    mute: m?.[list]?.[n]?.mute ?? x.mute,
     label: n === i ? e.target.value.trim() : x.label,
   }));
-  patch({ mixer: { inputs } }, "Renamed");
+  patch({ mixer: { [list]: faders } }, "Renamed");
 });
 
 // ---- Sources -----------------------------------------------------------------------------

@@ -1,55 +1,81 @@
-//! The "Mixer" Dante device: up to 8 stereo inputs (16 receive channels) mixed to one stereo
-//! output (2 transmit channels), for use with no console connected. Route any source to its
-//! inputs and its output to the USB card or a Bluetooth speaker with the Dante Controller.
+//! The "Mixer" Dante device: 8 stereo inputs (16 receive channels) mixed to one stereo mix,
+//! sent on 4 stereo outputs (8 transmit channels) that each have their own level and mute. For
+//! use with no console connected: route sources to its inputs and its outputs to the USB card,
+//! Bluetooth speakers or other Dante devices with the Dante Controller.
 //!
 //! Both rings are on the PTP media clock, so there is no resampling: every block the thread
 //! reads the inputs that are final (presentation time before now) and writes the mix
 //! [`DELAY`] samples later, ahead of where the Dante transmitter reads.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{bail, Result};
 use dc_core::media::MediaTime;
 use dc_core::monitor::{gain_of, AtomicF64, Peaks};
 use dc_core::resampler::to_sample;
 use dc_core::ring::SharedRing;
-use dc_proto::config::{clamp_db, Mixer, MIN_DB, MIXER_INPUTS};
+use dc_proto::config::{clamp_db, MixTarget, Mixer, MIN_DB, MIXER_INPUTS, MIXER_OUTPUTS};
 use serde_json::{json, Value};
 
 use crate::bridge::DANTE_MAX_FRAMES_PER_PACKET;
 
 pub const INPUT_CHANNELS: usize = 2 * MIXER_INPUTS;
+pub const OUTPUT_CHANNELS: usize = 2 * MIXER_OUTPUTS;
 /// Samples per block (1 ms at 48 kHz).
 const BLOCK: usize = 48;
 /// Output position minus input position: one block of wake-up jitter, one block of work,
 /// the largest packet the transmitter reads at once, and a margin.
 const DELAY: i64 = (2 * BLOCK) as i64 + DANTE_MAX_FRAMES_PER_PACKET as i64 + 16;
 
+/// One level and mute.
+#[derive(Default)]
+struct Fader {
+    db: AtomicF64,
+    mute: AtomicBool,
+}
+
+impl Fader {
+    fn linear(&self) -> f64 {
+        if self.mute.load(Ordering::Relaxed) {
+            0.0
+        } else {
+            gain_of(self.db.load(), MIN_DB)
+        }
+    }
+
+    fn take(&self, db: f64, mute: bool) {
+        self.db.store(clamp_db(db));
+        self.mute.store(mute, Ordering::Relaxed);
+    }
+}
+
 /// Levels the agent changes live; the settings file is the saved copy.
 pub struct MixerControl {
-    gain_db: [AtomicF64; MIXER_INPUTS],
-    mute: [AtomicBool; MIXER_INPUTS],
-    labels: std::sync::Mutex<Vec<String>>,
-    master_db: AtomicF64,
-    master_mute: AtomicBool,
+    inputs: [Fader; MIXER_INPUTS],
+    master: Fader,
+    outputs: [Fader; MIXER_OUTPUTS],
+    in_labels: Mutex<Vec<String>>,
+    out_labels: Mutex<Vec<String>>,
     in_peaks: Peaks,
+    /// The stereo mix after the master, before the output levels.
+    mix_peaks: Peaks,
     out_peaks: Peaks,
-    late: std::sync::atomic::AtomicU64,
+    late: AtomicU64,
 }
 
 impl MixerControl {
     pub fn new(m: &Mixer) -> Self {
         let c = Self {
-            gain_db: Default::default(),
-            mute: Default::default(),
-            labels: Default::default(),
-            master_db: AtomicF64::default(),
-            master_mute: AtomicBool::new(false),
+            inputs: Default::default(),
+            master: Fader::default(),
+            outputs: Default::default(),
+            in_labels: Mutex::default(),
+            out_labels: Mutex::default(),
             in_peaks: Peaks::new(INPUT_CHANNELS),
-            out_peaks: Peaks::new(2),
-            late: Default::default(),
+            mix_peaks: Peaks::new(2),
+            out_peaks: Peaks::new(OUTPUT_CHANNELS),
+            late: AtomicU64::default(),
         };
         c.configure(m);
         c
@@ -57,94 +83,116 @@ impl MixerControl {
 
     /// Takes the saved levels.
     pub fn configure(&self, m: &Mixer) {
-        for (i, input) in m.inputs.iter().take(MIXER_INPUTS).enumerate() {
-            self.gain_db[i].store(clamp_db(input.gain_db));
-            self.mute[i].store(input.mute, Ordering::Relaxed);
+        for (f, x) in self.inputs.iter().zip(&m.inputs) {
+            f.take(x.gain_db, x.mute);
         }
-        *self.labels.lock().unwrap() = m.inputs.iter().map(|i| i.label.clone()).collect();
-        self.master_db.store(clamp_db(m.master_db));
-        self.master_mute.store(m.master_mute, Ordering::Relaxed);
+        for (f, x) in self.outputs.iter().zip(&m.outputs) {
+            f.take(x.gain_db, x.mute);
+        }
+        self.master.take(m.master_db, m.master_mute);
+        self.set_labels(m);
     }
 
     /// Only the labels (levels change live; the saved ones are taken once, at start).
     pub fn set_labels(&self, m: &Mixer) {
-        *self.labels.lock().unwrap() = m.inputs.iter().map(|i| i.label.clone()).collect();
+        *self.in_labels.lock().unwrap() = m.inputs.iter().map(|i| i.label.clone()).collect();
+        *self.out_labels.lock().unwrap() = m.outputs.iter().map(|i| i.label.clone()).collect();
     }
 
-    /// Level and mute now. `input` is 1-based; None = master.
-    pub fn get(&self, input: Option<usize>) -> Option<(f64, bool)> {
-        match input {
-            None => Some((self.master_db.load(), self.master_mute.load(Ordering::Relaxed))),
-            Some(i @ 1..=MIXER_INPUTS) => Some((self.gain_db[i - 1].load(), self.mute[i - 1].load(Ordering::Relaxed))),
-            Some(_) => None,
+    fn fader(&self, t: MixTarget) -> Option<&Fader> {
+        match t {
+            MixTarget::Master => Some(&self.master),
+            MixTarget::Input(i) => i.checked_sub(1).and_then(|i| self.inputs.get(i)),
+            MixTarget::Output(o) => o.checked_sub(1).and_then(|o| self.outputs.get(o)),
         }
     }
 
-    /// A live change. `input` is 1-based; None = master.
-    pub fn set(&self, input: Option<usize>, gain_db: Option<f64>, mute: Option<bool>) -> Result<()> {
-        let (g, m) = match input {
-            None => (&self.master_db, &self.master_mute),
-            Some(i @ 1..=MIXER_INPUTS) => (&self.gain_db[i - 1], &self.mute[i - 1]),
-            Some(i) => bail!("mixer input {i} does not exist (1-{MIXER_INPUTS})"),
-        };
+    /// Level and mute now.
+    pub fn get(&self, t: MixTarget) -> Option<(f64, bool)> {
+        self.fader(t).map(|f| (f.db.load(), f.mute.load(Ordering::Relaxed)))
+    }
+
+    /// A live change.
+    pub fn set(&self, t: MixTarget, gain_db: Option<f64>, mute: Option<bool>) -> anyhow::Result<()> {
+        let f = self.fader(t).ok_or_else(|| anyhow::anyhow!("no mixer {t:?}"))?;
         if let Some(db) = gain_db {
-            g.store(clamp_db(db));
+            f.db.store(clamp_db(db));
         }
         if let Some(on) = mute {
-            m.store(on, Ordering::Relaxed);
+            f.mute.store(on, Ordering::Relaxed);
         }
         Ok(())
     }
 
     /// Linear gain per input, master applied.
     fn gains(&self) -> [f32; MIXER_INPUTS] {
-        let master = if self.master_mute.load(Ordering::Relaxed) { 0.0 } else { gain_of(self.master_db.load(), MIN_DB) };
-        std::array::from_fn(|i| if self.mute[i].load(Ordering::Relaxed) { 0.0 } else { (gain_of(self.gain_db[i].load(), MIN_DB) * master) as f32 })
+        let master = self.master.linear();
+        std::array::from_fn(|i| (self.inputs[i].linear() * master) as f32)
+    }
+
+    fn out_gains(&self) -> [f32; MIXER_OUTPUTS] {
+        std::array::from_fn(|o| self.outputs[o].linear() as f32)
     }
 
     pub fn status(&self) -> Value {
-        let labels = self.labels.lock().unwrap().clone();
-        let peaks = self.in_peaks.take_db();
+        let (inl, outl) = (self.in_labels.lock().unwrap().clone(), self.out_labels.lock().unwrap().clone());
+        let (ip, op) = (self.in_peaks.take_db(), self.out_peaks.take_db());
+        let strip = |f: &Fader, label: Option<&String>, peaks: &[f64]| {
+            json!({
+                "label": label.cloned().unwrap_or_default(),
+                "gain_db": f.db.load(),
+                "mute": f.mute.load(Ordering::Relaxed),
+                "peak_db": [peaks[0], peaks[1]],
+            })
+        };
         json!({
-            "inputs": (0..MIXER_INPUTS).map(|i| json!({
-                "label": labels.get(i).cloned().unwrap_or_default(),
-                "gain_db": self.gain_db[i].load(),
-                "mute": self.mute[i].load(Ordering::Relaxed),
-                "peak_db": [peaks[2 * i], peaks[2 * i + 1]],
-            })).collect::<Vec<_>>(),
-            "master_db": self.master_db.load(),
-            "master_mute": self.master_mute.load(Ordering::Relaxed),
-            "out_peak_db": self.out_peaks.take_db(),
+            "inputs": self.inputs.iter().enumerate().map(|(i, f)| strip(f, inl.get(i), &ip[2 * i..])).collect::<Vec<_>>(),
+            "outputs": self.outputs.iter().enumerate().map(|(o, f)| strip(f, outl.get(o), &op[2 * o..])).collect::<Vec<_>>(),
+            "master_db": self.master.db.load(),
+            "master_mute": self.master.mute.load(Ordering::Relaxed),
+            "out_peak_db": self.mix_peaks.take_db(),
             "late_blocks": self.late.load(Ordering::Relaxed),
         })
     }
 }
 
-/// Mixes one block. `input` is `frames * INPUT_CHANNELS` interleaved, `out` `frames * 2`.
-/// `cur` ramps to `target` across the block so level moves do not click.
-fn mix(input: &[f32], out: &mut [i32], cur: &mut [f32; MIXER_INPUTS], target: &[f32; MIXER_INPUTS]) {
-    let frames = out.len() / 2;
-    let step: [f32; MIXER_INPUTS] = std::array::from_fn(|i| (target[i] - cur[i]) / frames.max(1) as f32);
-    for (f, o) in out.chunks_exact_mut(2).enumerate() {
+/// Mixes one block. `input` is `frames * INPUT_CHANNELS` interleaved, `mix` `frames * 2` (the
+/// stereo mix) and `out` `frames * OUTPUT_CHANNELS`. Gains ramp to their targets across the
+/// block so level moves do not click.
+fn mix(input: &[f32], mix: &mut [i32], out: &mut [i32], g: &mut [f32; MIXER_INPUTS], gt: &[f32; MIXER_INPUTS], o: &mut [f32; MIXER_OUTPUTS], ot: &[f32; MIXER_OUTPUTS]) {
+    let frames = mix.len() / 2;
+    let n = frames.max(1) as f32;
+    let gs: [f32; MIXER_INPUTS] = std::array::from_fn(|i| (gt[i] - g[i]) / n);
+    let os: [f32; MIXER_OUTPUTS] = std::array::from_fn(|k| (ot[k] - o[k]) / n);
+    for f in 0..frames {
         let src = &input[f * INPUT_CHANNELS..][..INPUT_CHANNELS];
         let (mut l, mut r) = (0.0f32, 0.0f32);
         for i in 0..MIXER_INPUTS {
-            cur[i] += step[i];
-            l += src[2 * i] * cur[i];
-            r += src[2 * i + 1] * cur[i];
+            g[i] += gs[i];
+            l += src[2 * i] * g[i];
+            r += src[2 * i + 1] * g[i];
         }
-        o[0] = to_sample(l);
-        o[1] = to_sample(r);
+        mix[2 * f] = to_sample(l);
+        mix[2 * f + 1] = to_sample(r);
+        let dst = &mut out[f * OUTPUT_CHANNELS..][..OUTPUT_CHANNELS];
+        for k in 0..MIXER_OUTPUTS {
+            o[k] += os[k];
+            dst[2 * k] = to_sample(l * o[k]);
+            dst[2 * k + 1] = to_sample(r * o[k]);
+        }
     }
-    *cur = *target;
+    *g = *gt;
+    *o = *ot;
 }
 
 /// Runs the mixer until `stop` is true.
 pub fn run(ctl: &Arc<MixerControl>, rx: &Arc<SharedRing>, tx: &Arc<SharedRing>, media: &mut MediaTime, tx_latency: f64, stop: &dyn Fn() -> bool) {
     let mut input = vec![0f32; BLOCK * INPUT_CHANNELS];
     let mut raw = vec![0i32; BLOCK * INPUT_CHANNELS];
-    let mut out = vec![0i32; BLOCK * 2];
-    let mut cur = ctl.gains();
+    let mut mixed = vec![0i32; BLOCK * 2];
+    let mut out = vec![0i32; BLOCK * OUTPUT_CHANNELS];
+    let mut g = ctl.gains();
+    let mut o = ctl.out_gains();
     // Next input position to mix.
     let mut r: Option<i64> = None;
     let ring_quarter = (rx.frames() / 4) as i64;
@@ -163,7 +211,7 @@ pub fn run(ctl: &Arc<MixerControl>, rx: &Arc<SharedRing>, tx: &Arc<SharedRing>, 
                 final_end - BLOCK as i64
             }
         };
-        let target = ctl.gains();
+        let (gt, ot) = (ctl.gains(), ctl.out_gains());
         while pos + BLOCK as i64 <= final_end {
             // The transmitter reads `now - tx_latency` onwards: writing behind that is too late.
             if pos + DELAY < (now - tx_latency) as i64 + DANTE_MAX_FRAMES_PER_PACKET as i64 {
@@ -174,9 +222,10 @@ pub fn run(ctl: &Arc<MixerControl>, rx: &Arc<SharedRing>, tx: &Arc<SharedRing>, 
             for (d, s) in input.iter_mut().zip(&raw) {
                 *d = *s as f32;
             }
-            mix(&input, &mut out, &mut cur, &target);
-            ctl.out_peaks.note(&out, 2);
-            for (f, frame) in out.chunks_exact(2).enumerate() {
+            mix(&input, &mut mixed, &mut out, &mut g, &gt, &mut o, &ot);
+            ctl.mix_peaks.note(&mixed, 2);
+            ctl.out_peaks.note(&out, OUTPUT_CHANNELS);
+            for (f, frame) in out.chunks_exact(OUTPUT_CHANNELS).enumerate() {
                 tx.write_frame(pos + DELAY + f as i64, frame);
             }
             tx.publish();
@@ -191,33 +240,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mixes_stereo_pairs_with_gain() {
+    fn mixes_stereo_pairs_to_every_output() {
         let mut m = Mixer::default();
         m.inputs[1].gain_db = -6.0206;
         m.inputs[2].mute = true;
+        m.outputs[1].gain_db = -6.0206;
+        m.outputs[3].mute = true;
         let ctl = MixerControl::new(&m);
-        let g = ctl.gains();
+        let (g, o) = (ctl.gains(), ctl.out_gains());
         assert!((g[0] - 1.0).abs() < 1e-6 && (g[1] - 0.5).abs() < 1e-4 && g[2] == 0.0);
         // Input 1 = (1000, 2000), input 2 = (4000, 0), input 3 muted, the rest silent.
         let mut frame = [0.0f32; INPUT_CHANNELS];
         frame[..6].copy_from_slice(&[1000.0, 2000.0, 4000.0, 0.0, 9999.0, 9999.0]);
         let input: Vec<f32> = frame.iter().cycle().take(4 * INPUT_CHANNELS).copied().collect();
-        let mut out = vec![0i32; 8];
-        let mut cur = g;
-        mix(&input, &mut out, &mut cur, &g);
-        assert!((out[6] - 3000).abs() <= 1 && (out[7] - 2000).abs() <= 1, "{out:?}");
+        let (mut mixed, mut out) = (vec![0i32; 8], vec![0i32; 4 * OUTPUT_CHANNELS]);
+        let (mut gc, mut oc) = (g, o);
+        mix(&input, &mut mixed, &mut out, &mut gc, &g, &mut oc, &o);
+        assert!((mixed[6] - 3000).abs() <= 1 && (mixed[7] - 2000).abs() <= 1, "{mixed:?}");
+        let last = &out[3 * OUTPUT_CHANNELS..];
+        assert!((last[0] - 3000).abs() <= 1 && (last[1] - 2000).abs() <= 1, "{last:?}");
+        assert!((last[2] - 1500).abs() <= 1 && (last[3] - 1000).abs() <= 1, "{last:?}");
+        assert_eq!(&last[6..8], &[0, 0]);
     }
 
     #[test]
-    fn master_and_live_changes() {
+    fn master_outputs_and_live_changes() {
         let ctl = MixerControl::new(&Mixer::default());
-        ctl.set(None, Some(-20.0), None).unwrap();
+        ctl.set(MixTarget::Master, Some(-20.0), None).unwrap();
         assert!((ctl.gains()[0] - 0.1).abs() < 1e-6);
-        ctl.set(Some(8), None, Some(true)).unwrap();
+        ctl.set(MixTarget::Input(8), None, Some(true)).unwrap();
         assert_eq!(ctl.gains()[7], 0.0);
-        assert!(ctl.set(Some(9), Some(0.0), None).is_err());
-        ctl.set(Some(1), Some(99.0), None).unwrap();
-        assert_eq!(ctl.get(Some(1)), Some((12.0, false)));
-        assert_eq!(ctl.get(Some(9)), None);
+        ctl.set(MixTarget::Output(4), Some(-6.0206), None).unwrap();
+        assert!((ctl.out_gains()[3] - 0.5).abs() < 1e-4);
+        assert!(ctl.set(MixTarget::Input(9), Some(0.0), None).is_err());
+        assert!(ctl.set(MixTarget::Output(5), Some(0.0), None).is_err());
+        ctl.set(MixTarget::Input(1), Some(99.0), None).unwrap();
+        assert_eq!(ctl.get(MixTarget::Input(1)), Some((12.0, false)));
     }
 }

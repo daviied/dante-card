@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use dc_proto::agent::{self, Request, Response, AGENT_SOCKET, DEVICES_SOCKET, MAX_LINE, SERVICES};
-use dc_proto::config::{merge_patch, valid_device_name, Config, CONFIG_PATH, MIXER_INPUTS};
+use dc_proto::config::{find_mix_preset, merge_patch, valid_device_name, Config, MixPreset, MixPresetInput, MixTarget, CONFIG_PATH};
 use log::{info, warn};
 use serde_json::{json, Value};
 
@@ -97,27 +97,31 @@ fn handle(state: &State, req: Request) -> Result<Response> {
         Request::Status => Response::ok(status()),
         Request::GetConfig => Response::ok(serde_json::to_value(load()?)?),
         Request::Patch { patch } => Response::ok(serde_json::to_value(patch_config(state, &patch)?)?),
-        Request::Mixer { input, gain_db, mute } => {
-            if let Some(i) = input {
-                if !(1..=MIXER_INPUTS).contains(&i) {
-                    bail!("mixer input {i} does not exist (1-{MIXER_INPUTS})");
-                }
-            }
-            let reply = forward(&Request::Mixer { input, gain_db, mute });
+        Request::Mixer { input, output, gain_db, mute } => {
+            let t = MixTarget::from_request(input, output).map_err(|e| anyhow!(e))?;
+            let reply = forward(&Request::Mixer { input, output, gain_db, mute });
             if reply.ok {
-                note_mixer(state, input, gain_db, mute);
+                note_mixer(state, t, gain_db, mute);
             }
             reply
         }
-        Request::MixerNote { input, gain_db, mute } => {
-            if let Some(i) = input {
-                if !(1..=MIXER_INPUTS).contains(&i) {
-                    bail!("mixer input {i} does not exist (1-{MIXER_INPUTS})");
-                }
-            }
-            note_mixer(state, input, gain_db, mute);
+        Request::MixerNote { input, output, gain_db, mute } => {
+            note_mixer(state, MixTarget::from_request(input, output).map_err(|e| anyhow!(e))?, gain_db, mute);
             Response::ok(Value::Null)
         }
+        Request::MixPresetSave { name } => Response::ok(serde_json::to_value(mix_preset_save(state, &name)?)?),
+        Request::MixPresetRecall { name } => Response::ok(json!({ "recalled": mix_preset_recall(state, &name)? })),
+        Request::MixPresetDelete { name } => {
+            edit_config(state, |c| {
+                c.mixer_presets.retain(|p| p.name != name);
+                // Buttons for it would do nothing.
+                c.mixer_midi.map.retain(|e| !(e.action == dc_proto::config::MidiAction::MixPreset && e.preset.as_deref() == Some(name.as_str())));
+            })?;
+            Response::ok(Value::Null)
+        }
+        Request::MidiEvent => Response::ok(
+            dc_core::status::read(&agent::status_path("devices"), 5000).and_then(|v| v.pointer("/mixer_midi/event").cloned()).unwrap_or(Value::Null),
+        ),
         r @ (Request::MixerLearn { .. }
         | Request::BtList
         | Request::BtPairable { .. }
@@ -161,6 +165,68 @@ fn handle(state: &State, req: Request) -> Result<Response> {
 fn forward(req: &Request) -> Response {
     agent::call(DEVICES_SOCKET, req, Duration::from_secs(5))
         .unwrap_or_else(|e| Response::err(format!("the devices service does not answer ({e}); is dante-card-devices running?")))
+}
+
+/// Read, change and save the settings file under the lock.
+fn edit_config(state: &State, f: impl FnOnce(&mut Config)) -> Result<()> {
+    let _g = state.lock.lock().unwrap();
+    let mut cfg = load()?;
+    f(&mut cfg);
+    save(&cfg)
+}
+
+fn mix_preset_save(state: &State, name: &str) -> Result<MixPreset> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 64 {
+        bail!("a preset name is 1-64 characters");
+    }
+    // An empty change returns the live levels.
+    let r = forward(&Request::Mixer { input: None, output: None, gain_db: None, mute: None });
+    if !r.ok {
+        bail!(r.error.unwrap_or_else(|| "the mixer does not answer".into()));
+    }
+    let m = r.data;
+    let faders = |list: &str| -> Vec<MixPresetInput> {
+        m[list]
+            .as_array()
+            .map(|a| a.iter().map(|i| MixPresetInput { gain_db: i["gain_db"].as_f64().unwrap_or(0.0), mute: i["mute"].as_bool().unwrap_or(false) }).collect())
+            .unwrap_or_default()
+    };
+    let preset = MixPreset {
+        name: name.to_owned(),
+        inputs: faders("inputs"),
+        outputs: faders("outputs"),
+        master_db: m["master_db"].as_f64().unwrap_or(0.0),
+        master_mute: m["master_mute"].as_bool().unwrap_or(false),
+    };
+    edit_config(state, |c| match c.mixer_presets.iter_mut().find(|p| p.name == preset.name) {
+        Some(p) => *p = preset.clone(),
+        None => c.mixer_presets.push(preset.clone()),
+    })?;
+    info!("mix preset \"{}\" saved", preset.name);
+    Ok(preset)
+}
+
+fn mix_preset_recall(state: &State, key: &str) -> Result<String> {
+    let cfg = load()?;
+    let p = find_mix_preset(&cfg.mixer_presets, key).ok_or_else(|| anyhow!("no mix preset {key}"))?.clone();
+    let mut sets: Vec<(MixTarget, f64, bool)> = p.inputs.iter().enumerate().map(|(i, x)| (MixTarget::Input(i + 1), x.gain_db, x.mute)).collect();
+    sets.extend(p.outputs.iter().enumerate().map(|(o, x)| (MixTarget::Output(o + 1), x.gain_db, x.mute)));
+    sets.push((MixTarget::Master, p.master_db, p.master_mute));
+    for (t, g, m) in sets {
+        // Presets saved with more faders than the mixer has: skip the extra ones.
+        let (input, output) = t.fields();
+        if MixTarget::from_request(input, output).is_err() {
+            continue;
+        }
+        let r = forward(&Request::Mixer { input, output, gain_db: Some(g), mute: Some(m) });
+        if !r.ok {
+            bail!(r.error.unwrap_or_else(|| "the mixer does not answer".into()));
+        }
+        note_mixer(state, t, Some(g), Some(m));
+    }
+    info!("mix preset \"{}\" recalled", p.name);
+    Ok(p.name)
 }
 
 fn load() -> Result<Config> {
@@ -212,11 +278,11 @@ fn patch_config(state: &State, patch: &Value) -> Result<Config> {
 }
 
 /// Remembers a live mixer change for the delayed save.
-fn note_mixer(state: &State, input: Option<usize>, gain_db: Option<f64>, mute: Option<bool>) {
+fn note_mixer(state: &State, t: MixTarget, gain_db: Option<f64>, mute: Option<bool>) {
     let mut d = state.mixer_dirty.lock().unwrap();
     let mut patch = d.take().map(|(_, p)| p).unwrap_or_else(|| json!({}));
-    match input {
-        None => {
+    match t {
+        MixTarget::Master => {
             if let Some(g) = gain_db {
                 patch["master_db"] = g.into();
             }
@@ -224,8 +290,9 @@ fn note_mixer(state: &State, input: Option<usize>, gain_db: Option<f64>, mute: O
                 patch["master_mute"] = m.into();
             }
         }
-        Some(i) => {
-            let e = &mut patch["inputs"][(i - 1).to_string()];
+        MixTarget::Input(i) | MixTarget::Output(i) => {
+            let list = if matches!(t, MixTarget::Input(_)) { "inputs" } else { "outputs" };
+            let e = &mut patch[list][(i - 1).to_string()];
             if let Some(g) = gain_db {
                 e["gain_db"] = g.into();
             }
@@ -266,14 +333,14 @@ fn apply_mixer_patch(cfg: &mut Config, p: &Value) {
     if let Some(b) = p["master_mute"].as_bool() {
         m.master_mute = b;
     }
-    if let Some(inputs) = p["inputs"].as_object() {
-        for (k, e) in inputs {
-            let Some(input) = k.parse::<usize>().ok().and_then(|i| m.inputs.get_mut(i)) else { continue };
+    for (list, faders) in [("inputs", &mut m.inputs), ("outputs", &mut m.outputs)] {
+        for (k, e) in p[list].as_object().into_iter().flatten() {
+            let Some(f) = k.parse::<usize>().ok().and_then(|i| faders.get_mut(i)) else { continue };
             if let Some(g) = e["gain_db"].as_f64() {
-                input.gain_db = g;
+                f.gain_db = g;
             }
             if let Some(b) = e["mute"].as_bool() {
-                input.mute = b;
+                f.mute = b;
             }
         }
     }

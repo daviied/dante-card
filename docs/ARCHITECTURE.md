@@ -64,7 +64,7 @@ All devices share the Pi's IP. Inferno needs a unique process ID and port block 
 | X32 | 0 | standard (4440, 8700, 8800 ...) | 32 | 32 | X-USB bridge |
 | USB-Audio | 1 | 14440 | 2 | 2 | USB audio card out / in; hot-plug |
 | Spotify | 3 | 14460 | 0 | 2 | Soloist via snd-aloop |
-| Mixer | 4 | 14470 | 16 | 2 | 8 stereo inputs -> stereo mix; only when enabled; USB MIDI controller |
+| Mixer | 4 | 14470 | 16 | 8 | 8 stereo inputs -> one mix -> 4 stereo outputs; only when enabled; USB MIDI controller |
 | BT slot n (n = 0..7) | 17 + n | 14600 + 10n | 2 (speaker) | 2 (phone) | one per paired device |
 
 Port 14450 is not used: the Sound-PC's inferno-vsc uses it, and a Pi device on 14450 did not
@@ -124,7 +124,8 @@ Replies and feedback go to the sender's address and port.
 | `/dc/clock/source` | `console` / `pi` / `dante` (s) | Manual clock source |
 | `/dc/mixer/{1-8}/gain` | dB (f) | Mixer input gain |
 | `/dc/mixer/{1-8}/mute` | 0/1 (i) | Mixer input mute |
-| `/dc/mixer/master/gain` | dB (f) | Mixer output gain |
+| `/dc/mixer/master/gain` | dB (f) | Mixer master gain |
+| `/dc/mixer/out{1-4}/gain`, `.../mute` | dB (f), 0/1 (i) | Mixer output gain, mute |
 | `/dc/spotify` | 0/1 (i) | Spotify on/off |
 | `/dc/status` | none | Send all feedback now |
 
@@ -136,9 +137,11 @@ community OSC integration. Companion uses its generic OSC module.
 
 ## 8. Mixer (item 14)
 
-Dante device "Mixer": 8 RX = inputs 1L/1R ... 4L/4R, 2 TX = mix L/R. Gain, mute and master gain
-per input (web UI and OSC). Route any source to it with the Dante Controller, and route its TX
-to USB-Audio or a Bluetooth speaker. On/off in settings.
+Dante device "Mixer": 16 RX = inputs 1L/1R ... 8L/8R, 8 TX = outputs 1L/1R ... 4L/4R. All
+outputs carry the same mix (after the master); each output has its own gain and mute. Gain and
+mute per input, master and output (web UI, OSC, USB MIDI controller, mix presets). Route any
+source to it with the Dante Controller, and route its TX to USB-Audio, a Bluetooth speaker or
+other devices. On/off in settings.
 
 ## 9. Network MIDI (item 8)
 

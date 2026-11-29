@@ -37,10 +37,14 @@ pub enum Request {
     GetConfig,
     /// RFC 7386 merge patch on the settings file.
     Patch { patch: Value },
-    /// Live mixer change (saved to the settings file shortly after). `input` None = master.
+    /// Live mixer change (saved to the settings file shortly after). `output` 1-4, else `input`
+    /// 1-8, else the master.
     Mixer {
         #[serde(default)]
         input: Option<usize>,
+        /// An output (1-4) instead of an input or the master.
+        #[serde(default)]
+        output: Option<usize>,
         #[serde(default)]
         gain_db: Option<f64>,
         #[serde(default)]
@@ -50,6 +54,8 @@ pub enum Request {
     MixerNote {
         #[serde(default)]
         input: Option<usize>,
+        #[serde(default)]
+        output: Option<usize>,
         #[serde(default)]
         gain_db: Option<f64>,
         #[serde(default)]
@@ -62,7 +68,17 @@ pub enum Request {
         target: Option<String>,
         #[serde(default)]
         action: Option<crate::config::MidiAction>,
+        /// For a preset button: the preset's name.
+        #[serde(default)]
+        preset: Option<String>,
     },
+    /// Save the mixer's current levels as a mix preset (replaces one of the same name).
+    MixPresetSave { name: String },
+    /// Recall a mix preset by name or 1-based number.
+    MixPresetRecall { name: String },
+    MixPresetDelete { name: String },
+    /// The last routing-preset button press on the MIDI controller (the web container polls it).
+    MidiEvent,
     BtList,
     /// Accept pairing for this many seconds (0 = stop).
     BtPairable { seconds: u32 },
@@ -130,7 +146,7 @@ mod tests {
     #[test]
     fn requests_use_op_tags() {
         let r: Request = serde_json::from_value(json!({"op": "mixer", "input": 2, "gain_db": -6.0})).unwrap();
-        assert_eq!(r, Request::Mixer { input: Some(2), gain_db: Some(-6.0), mute: None });
+        assert_eq!(r, Request::Mixer { input: Some(2), output: None, gain_db: Some(-6.0), mute: None });
         let s = serde_json::to_value(Request::BtPairable { seconds: 120 }).unwrap();
         assert_eq!(s, json!({"op": "bt_pairable", "seconds": 120}));
     }

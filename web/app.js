@@ -470,6 +470,7 @@ function renderPresets() {
         <div class="meta">${p.routes.length} routes · ${p.devices.map(esc).join(", ")}</div>
         <div class="meta">Saved ${new Date(p.saved_at * 1000).toLocaleString()}</div>
         <div class="actions"><button class="btn accent small" data-apply="${esc(p.name)}">Recall</button>
+        ${typeof learnBtn === "function" && C.status?.devices?.mixer_midi?.device ? learnBtn("", "route_preset", p.name) : ""}
         <button class="btn small danger-ghost" data-delete="${esc(p.name)}">Delete</button></div></div>`)
         .join("")
     : `<div class="card empty">No presets yet. Save the current routing above to recall it later.</div>`;

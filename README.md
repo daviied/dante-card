@@ -16,7 +16,7 @@ Raspberry Pi 5 as a Dante card for the Behringer X32 (X-USB).
 11. Spotify, USB card and Bluetooth show as separate Dante devices
 12. Recall routing presets via OSC (Home Assistant, Companion)
 13. Routing changes via OSC
-14. Simple mixer, 8 stereo inputs, output on a "Mixer" Dante device; levels and mutes from a USB MIDI controller (learned)
+14. Simple mixer, 8 stereo inputs, one mix on 4 stereo outputs (own level each) on a "Mixer" Dante device; levels and mutes from a USB MIDI controller (learned)
 
 ## Layout
 - Audio engine: native systemd services on the Pi (`dante-card` binary; real-time core 3).
@@ -38,12 +38,15 @@ Raspberry Pi 5 as a Dante card for the Behringer X32 (X-USB).
 |---|---|---|
 | `/dc/preset/recall` | name or number | Recall a routing preset |
 | `/dc/preset/save` | name | Save the current routing |
+| `/dc/mixpreset/recall` | name or number | Recall a mix preset (mixer levels) |
+| `/dc/mixpreset/save` | name | Save the mixer levels as a mix preset |
 | `/dc/route` | rx device, rx channel, tx device, tx channel | Make a route (channels: name or number) |
 | `/dc/unroute` | rx device, rx channel | Clear a route |
 | `/dc/clock/mode` | `auto` / `manual` | Clock mode |
 | `/dc/clock/source` | `console` / `pi` / `dante` | Clock source (sets manual) |
 | `/dc/mixer/{1-8,master}/gain` | dB | Mixer level |
 | `/dc/mixer/{1-8,master}/mute` | 0 / 1 | Mixer mute |
+| `/dc/mixer/out{1-4}/gain`, `/dc/mixer/out{1-4}/mute` | dB, 0/1 | Mixer output level, mute |
 | `/dc/mixer/enabled`, `/dc/spotify` | 0 / 1 | Turn the mixer or Spotify on or off |
 | `/dc/status` | | Send all feedback now |
 

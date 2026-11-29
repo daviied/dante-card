@@ -145,7 +145,7 @@ fn mixer_spec(cfg: &Config) -> Option<Spec> {
         key: "mixer".into(),
         label: "Mixer".into(),
         kind: "mixer",
-        dante: dante_config(cfg, &m.name, "8-input mixer", PID_MIXER, mixer::INPUT_CHANNELS, 2),
+        dante: dante_config(cfg, &m.name, "8-input mixer", PID_MIXER, mixer::INPUT_CHANNELS, mixer::OUTPUT_CHANNELS),
         output: None,
         input: None,
         mixer: true,
@@ -417,11 +417,14 @@ fn serve_control(bt: Arc<Bluetooth>, mixer: Arc<MixerControl>, midi: Arc<crate::
                     return;
                 }
                 let reply = match serde_json::from_str::<Request>(&line) {
-                    Ok(Request::Mixer { input, gain_db, mute }) => match mixer.set(input, gain_db, mute) {
+                    Ok(Request::Mixer { input, output, gain_db, mute }) => match dc_proto::config::MixTarget::from_request(input, output)
+                        .map_err(|e| anyhow!(e))
+                        .and_then(|t| mixer.set(t, gain_db, mute))
+                    {
                         Ok(()) => Response::ok(mixer.status()),
                         Err(e) => Response::err(format!("{e:#}")),
                     },
-                    Ok(Request::MixerLearn { target, action }) => match midi.learn(target, action) {
+                    Ok(Request::MixerLearn { target, action, preset }) => match midi.learn(target, action, preset) {
                         Ok(v) => Response::ok(v),
                         Err(e) => Response::err(format!("{e:#}")),
                     },
@@ -814,7 +817,7 @@ mod tests {
         let s = spotify_spec(&c).unwrap();
         assert_eq!((s.dante.rx_channels, s.dante.tx_channels, s.dante.process_id), (0, 2, PID_SPOTIFY));
         let m = mixer_spec(&c).unwrap();
-        assert_eq!((m.dante.rx_channels, m.dante.tx_channels), (16, 2));
+        assert_eq!((m.dante.rx_channels, m.dante.tx_channels), (16, 8));
         // A latency change makes a new Dante identity (the device restarts).
         let mut c2 = c.clone();
         c2.audio.latency_us = 2000;

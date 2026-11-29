@@ -73,6 +73,33 @@ pub fn write_private(path: &std::path::Path, contents: &[u8]) -> std::io::Result
   std::fs::rename(&tmp, path)
 }
 
+/// Routing-preset buttons on the mixer's MIDI controller: the devices service records the last
+/// press; this applies it. The first answer only sets the starting point.
+fn start_midi_presets(hub: Arc<hub::Hub>) {
+  std::thread::spawn(move || {
+    let mut last: Option<u64> = None;
+    loop {
+      std::thread::sleep(std::time::Duration::from_millis(250));
+      let Ok(ev) = agent_client::call(&dc_proto::agent::Request::MidiEvent) else { continue };
+      let seq = ev["seq"].as_u64().unwrap_or(0);
+      let first = last.is_none();
+      if last.is_some_and(|l| seq <= l) {
+        continue;
+      }
+      last = Some(seq);
+      if first || ev["kind"] != "route_preset" {
+        continue;
+      }
+      let key = ev["name"].as_str().unwrap_or_default();
+      match hub.preset_name(key).and_then(|name| hub.apply_preset(&name).map(|errs| (name, errs))) {
+        Ok((name, errs)) if errs.is_empty() => log::info!("MIDI: routing preset \"{name}\" recalled"),
+        Ok((name, errs)) => log::warn!("MIDI: routing preset \"{name}\": {}", errs.join("; ")),
+        Err(e) => log::warn!("MIDI: routing preset \"{key}\": {e:#}"),
+      }
+    }
+  });
+}
+
 fn main() -> Result<()> {
   env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,mdns_sd=warn")).init();
   let args = Args::parse();
@@ -107,6 +134,8 @@ fn main() -> Result<()> {
       .collect::<Result<Vec<_>>>()?;
     osc::Osc::start(listen, hub.clone(), allow)?;
   }
+
+  start_midi_presets(hub.clone());
 
   let ctx = Arc::new(web::Context {
     auth: auth::Auth::new(password, &args.data_dir),

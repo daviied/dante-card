@@ -18,6 +18,8 @@ pub struct Config {
     pub mixer: Mixer,
     /// A USB MIDI controller for the mixer.
     pub mixer_midi: MixerMidi,
+    /// Saved mixer levels, recalled from the web app, OSC or a MIDI button.
+    pub mixer_presets: Vec<MixPreset>,
     pub bluetooth: Bluetooth,
     pub midi: Midi,
 }
@@ -53,11 +55,18 @@ impl Config {
         fix(!(1..=8).contains(&u.channels), "usb_audio.channels -> 2", &mut || u.channels = 2);
         let m = &mut self.mixer;
         m.inputs.resize_with(MIXER_INPUTS, MixerInput::default);
-        for i in m.inputs.iter_mut() {
+        m.outputs.resize_with(MIXER_OUTPUTS, MixerInput::default);
+        for i in m.inputs.iter_mut().chain(m.outputs.iter_mut()) {
             i.gain_db = clamp_db(i.gain_db);
         }
         m.master_db = clamp_db(m.master_db);
-        self.mixer_midi.map.retain(|e| mixer_target(&e.target).is_some() && e.channel < 16 && e.number < 128);
+        self.mixer_midi.map.retain(|e| {
+            let what = match e.action {
+                MidiAction::Gain | MidiAction::Mute => mixer_target(&e.target).is_some(),
+                MidiAction::RoutePreset | MidiAction::MixPreset => e.preset.as_deref().is_some_and(|p| !p.trim().is_empty()),
+            };
+            what && e.channel < 16 && e.number < 128
+        });
         let c = &mut self.clock;
         fix(c.hold_s > 120, "clock.hold_s -> 10", &mut || c.hold_s = 10);
         for name in [&mut self.bridge.name, &mut self.usb_audio.name, &mut self.spotify.name, &mut self.mixer.name] {
@@ -83,6 +92,8 @@ impl Config {
 }
 
 pub const MIXER_INPUTS: usize = 8;
+/// Stereo outputs of the mixer: the same mix, each with its own level.
+pub const MIXER_OUTPUTS: usize = 4;
 pub const MIN_DB: f64 = -90.0;
 pub const MAX_DB: f64 = 12.0;
 
@@ -243,6 +254,8 @@ pub struct Mixer {
     pub inputs: Vec<MixerInput>,
     pub master_db: f64,
     pub master_mute: bool,
+    /// Stereo outputs (the same mix, own level each).
+    pub outputs: Vec<MixerInput>,
 }
 
 impl Default for Mixer {
@@ -253,15 +266,49 @@ impl Default for Mixer {
             inputs: (1..=MIXER_INPUTS).map(|i| MixerInput { label: format!("Input {i}"), ..Default::default() }).collect(),
             master_db: 0.0,
             master_mute: false,
+            outputs: (1..=MIXER_OUTPUTS).map(|i| MixerInput { label: format!("Out {i}"), ..Default::default() }).collect(),
         }
     }
 }
 
-/// "1".."8" is a mixer input (Some), "master" the master (None).
-pub fn mixer_target(t: &str) -> Option<Option<usize>> {
+/// One level and mute of the mixer (numbers are 1-based).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MixTarget {
+    Input(usize),
+    Master,
+    Output(usize),
+}
+
+impl MixTarget {
+    /// From a request's fields: `output` if given, else `input`, else the master.
+    pub fn from_request(input: Option<usize>, output: Option<usize>) -> Result<Self, String> {
+        match (output, input) {
+            (Some(o), _) if (1..=MIXER_OUTPUTS).contains(&o) => Ok(Self::Output(o)),
+            (Some(o), _) => Err(format!("mixer output {o} does not exist (1-{MIXER_OUTPUTS})")),
+            (None, Some(i)) if (1..=MIXER_INPUTS).contains(&i) => Ok(Self::Input(i)),
+            (None, Some(i)) => Err(format!("mixer input {i} does not exist (1-{MIXER_INPUTS})")),
+            (None, None) => Ok(Self::Master),
+        }
+    }
+
+    /// (input, output) for a request.
+    pub fn fields(self) -> (Option<usize>, Option<usize>) {
+        match self {
+            Self::Input(i) => (Some(i), None),
+            Self::Master => (None, None),
+            Self::Output(o) => (None, Some(o)),
+        }
+    }
+}
+
+/// "1".."8" is an input, "out1".."out4" an output, "master" the master.
+pub fn mixer_target(t: &str) -> Option<MixTarget> {
     match t {
-        "master" => Some(None),
-        n => n.parse::<usize>().ok().filter(|i| (1..=MIXER_INPUTS).contains(i)).map(Some),
+        "master" => Some(MixTarget::Master),
+        _ => match t.strip_prefix("out") {
+            Some(o) => o.parse::<usize>().ok().filter(|o| (1..=MIXER_OUTPUTS).contains(o)).map(MixTarget::Output),
+            None => t.parse::<usize>().ok().filter(|i| (1..=MIXER_INPUTS).contains(i)).map(MixTarget::Input),
+        },
     }
 }
 
@@ -281,12 +328,17 @@ pub enum MidiAction {
     Gain,
     /// A button toggles the mute.
     Mute,
+    /// A button recalls a routing preset (the web container applies it).
+    RoutePreset,
+    /// A button recalls a mix preset.
+    MixPreset,
 }
 
 /// One learned control.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MidiMap {
-    /// "1".."8" or "master".
+    /// "1".."8" or "master" (level and mute only).
+    #[serde(default)]
     pub target: String,
     pub action: MidiAction,
     pub kind: MidiKind,
@@ -294,6 +346,35 @@ pub struct MidiMap {
     pub channel: u8,
     /// Controller or note number.
     pub number: u8,
+    /// The preset a button recalls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MixPresetInput {
+    pub gain_db: f64,
+    pub mute: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MixPreset {
+    pub name: String,
+    pub inputs: Vec<MixPresetInput>,
+    pub master_db: f64,
+    pub master_mute: bool,
+    pub outputs: Vec<MixPresetInput>,
+}
+
+/// A mix preset by name (any case) or 1-based number.
+pub fn find_mix_preset<'a>(list: &'a [MixPreset], key: &str) -> Option<&'a MixPreset> {
+    let key = key.trim();
+    list.iter()
+        .find(|p| p.name == key)
+        .or_else(|| list.iter().find(|p| p.name.eq_ignore_ascii_case(key)))
+        .or_else(|| key.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).and_then(|i| list.get(i)))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

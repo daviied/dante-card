@@ -265,3 +265,5 @@ pre.log { margin: 0; max-height: 65vh; overflow: auto; font-size: 12px; white-sp
   .strip .meters, .fader { height: 170px; }
   .strip { min-width: 92px; padding: 8px; }
 }
+
+.strips-head { margin: 14px 0 6px; font-size: 0.95rem; }

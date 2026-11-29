@@ -4,12 +4,15 @@
 //! |---|---|---|
 //! | `/dc/preset/recall` | name or 1-based number | Recall a routing preset |
 //! | `/dc/preset/save` | name | Save the current routing as a preset |
+//! | `/dc/mixpreset/recall` | name or 1-based number | Recall a mix preset |
+//! | `/dc/mixpreset/save` | name | Save the mixer levels as a mix preset |
 //! | `/dc/route` | rx device, rx channel, tx device, tx channel | Make one route |
 //! | `/dc/unroute` | rx device, rx channel | Clear one route |
 //! | `/dc/clock/mode` | `auto` or `manual` | Clock mode |
 //! | `/dc/clock/source` | `console`, `pi` or `dante` | Pick a clock source (sets mode manual) |
 //! | `/dc/mixer/{1-8}/gain`, `/dc/mixer/master/gain` | dB | Mixer level |
 //! | `/dc/mixer/{1-8}/mute`, `/dc/mixer/master/mute` | 0/1 | Mixer mute |
+//! | `/dc/mixer/out{1-4}/gain`, `/dc/mixer/out{1-4}/mute` | dB, 0/1 | Mixer output level, mute |
 //! | `/dc/mixer/enabled` | 0/1 | Mixer device on/off |
 //! | `/dc/spotify` | 0/1 | Spotify on/off |
 //! | `/dc/status` | none | Send all feedback now |
@@ -246,6 +249,12 @@ impl Osc {
             ["preset", "save"] => {
                 self.hub.save_preset(&s(0)?, &[])?;
             }
+            ["mixpreset", "recall"] => {
+                agent(Request::MixPresetRecall { name: s(0)? })?;
+            }
+            ["mixpreset", "save"] => {
+                agent(Request::MixPresetSave { name: s(0)? })?;
+            }
             ["route"] => return errors(self.hub.route_named(&s(0)?, &s(1)?, &s(2)?, &s(3)?)?),
             ["unroute"] => return errors(self.hub.unroute_named(&s(0)?, &s(1)?)?),
             ["clock", "mode"] => {
@@ -266,16 +275,15 @@ impl Osc {
                 patch(json!({ "mixer": { "enabled": b(0)? } }))?;
             }
             ["mixer", which, what] => {
-                let input = match *which {
-                    "master" => None,
-                    n => Some(n.parse::<usize>().map_err(|_| anyhow!("mixer input is 1-8 or master"))?),
-                };
+                let (input, output) = dc_proto::config::mixer_target(which)
+                    .ok_or_else(|| anyhow!("mixer target is 1-8, master or out1-out4"))?
+                    .fields();
                 let (gain_db, mute) = match *what {
                     "gain" => (Some(f(0)?), None),
                     "mute" => (None, Some(b(0)?)),
                     _ => bail!("use .../gain or .../mute"),
                 };
-                agent(Request::Mixer { input, gain_db, mute })?;
+                agent(Request::Mixer { input, output, gain_db, mute })?;
             }
             ["spotify"] => {
                 patch(json!({ "spotify": { "enabled": b(0)? } }))?;
@@ -307,6 +315,10 @@ impl Osc {
                 }
                 v.push(("/dc/mixer/master/gain".into(), Arg::Float(m["master_db"].as_f64().unwrap_or(0.0))));
                 v.push(("/dc/mixer/master/mute".into(), Arg::Int(m["master_mute"].as_bool().unwrap_or(false) as i64)));
+                for (o, out) in m["outputs"].as_array().into_iter().flatten().enumerate() {
+                    v.push((format!("/dc/mixer/out{}/gain", o + 1), Arg::Float(out["gain_db"].as_f64().unwrap_or(0.0))));
+                    v.push((format!("/dc/mixer/out{}/mute", o + 1), Arg::Int(out["mute"].as_bool().unwrap_or(false) as i64)));
+                }
             }
         }
         v

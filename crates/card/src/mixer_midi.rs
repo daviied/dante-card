@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 
 use alsa::rawmidi::Rawmidi;
 use alsa::Direction;
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use dc_proto::agent::{Request, AGENT_SOCKET};
-use dc_proto::config::{mixer_target, MidiAction, MidiKind, MidiMap, MixerMidi, MIN_DB};
+use dc_proto::config::{mixer_target, MidiAction, MidiKind, MidiMap, MixTarget, MixerMidi, MIN_DB};
 use log::{info, warn};
 use serde_json::{json, Value};
 
@@ -99,12 +99,26 @@ fn hex(m: &[u8]) -> String {
 }
 
 fn target_name(t: &str) -> String {
-    if t == "master" {
-        "Master".into()
-    } else {
-        format!("Input {t}")
+    match mixer_target(t) {
+        Some(MixTarget::Master) => "Master".into(),
+        Some(MixTarget::Output(o)) => format!("Out {o}"),
+        _ => format!("Input {t}"),
     }
 }
+
+/// What a mapping does, for people.
+fn what_it_does(action: MidiAction, target: &str, preset: Option<&str>) -> String {
+    let preset = preset.unwrap_or("?");
+    match action {
+        MidiAction::Gain => format!("{} level", target_name(target)),
+        MidiAction::Mute => format!("{} mute", target_name(target)),
+        MidiAction::RoutePreset => format!("routing preset \"{preset}\""),
+        MidiAction::MixPreset => format!("mix preset \"{preset}\""),
+    }
+}
+
+/// (target, action, preset) of a mapping being learned.
+type Learning = (String, MidiAction, Option<String>);
 
 #[derive(Default)]
 struct Pickup {
@@ -121,6 +135,8 @@ struct State {
     error: Option<String>,
     last: Option<String>,
     learned: Option<String>,
+    /// The last routing-preset press, for the web container: {seq, name}.
+    event: Option<Value>,
 }
 
 pub struct MidiControl {
@@ -128,7 +144,7 @@ pub struct MidiControl {
     cfg: Mutex<MixerMidi>,
     /// The console's card, never used as the controller.
     console: Mutex<String>,
-    learn: Mutex<Option<(String, MidiAction)>>,
+    learn: Mutex<Option<Learning>>,
     state: Mutex<State>,
 }
 
@@ -151,14 +167,17 @@ impl MidiControl {
         *self.console.lock().unwrap() = console.to_owned();
     }
 
-    /// Learn the next control for `target`, or cancel (None).
-    pub fn learn(&self, target: Option<String>, action: Option<MidiAction>) -> Result<Value> {
-        let new = match target {
-            None => None,
-            Some(t) => {
-                mixer_target(&t).ok_or_else(|| anyhow!("no mixer target {t} (1-8 or master)"))?;
-                Some((t, action.unwrap_or(MidiAction::Gain)))
+    /// Learn the next control for a target or preset, or cancel (neither given).
+    pub fn learn(&self, target: Option<String>, action: Option<MidiAction>, preset: Option<String>) -> Result<Value> {
+        let preset = preset.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty());
+        let new = match (action, target, preset) {
+            (Some(a @ (MidiAction::RoutePreset | MidiAction::MixPreset)), _, Some(p)) => Some((String::new(), a, Some(p))),
+            (Some(MidiAction::RoutePreset | MidiAction::MixPreset), _, None) => bail!("which preset?"),
+            (a, Some(t), _) => {
+                mixer_target(&t).ok_or_else(|| anyhow!("no mixer target {t} (1-8, master or out1-out4)"))?;
+                Some((t, a.unwrap_or(MidiAction::Gain), None))
             }
+            (_, None, _) => None,
         };
         // One lock at a time: status() takes them again.
         *self.learn.lock().unwrap() = new;
@@ -167,7 +186,7 @@ impl MidiControl {
     }
 
     pub fn status(&self) -> Value {
-        let learning = self.learn.lock().unwrap().clone().map(|(t, a)| json!({ "target": t, "action": a }));
+        let learning = self.learn.lock().unwrap().clone().map(|(t, a, p)| json!({ "target": t, "action": a, "preset": p }));
         let st = self.state.lock().unwrap();
         let cfg = self.cfg.lock().unwrap();
         json!({
@@ -178,6 +197,7 @@ impl MidiControl {
             "last": st.last,
             "learning": learning,
             "learned": st.learned,
+            "event": st.event,
             "map": cfg.map,
         })
     }
@@ -206,7 +226,7 @@ impl MidiControl {
         let mut buf = [0u8; 512];
         let mut msgs: Vec<Vec<u8>> = Vec::new();
         let mut pickup: HashMap<String, Pickup> = HashMap::new();
-        let mut dirty: HashSet<Option<usize>> = HashSet::new();
+        let mut dirty: HashSet<MixTarget> = HashSet::new();
         let mut leds: HashMap<(MidiKind, u8, u8), bool> = HashMap::new();
         let mut next_save = Instant::now() + SAVE_EVERY;
         while running.load(Ordering::Relaxed) {
@@ -266,9 +286,10 @@ impl MidiControl {
             }
             if Instant::now() >= next_save {
                 next_save = Instant::now() + SAVE_EVERY;
-                for input in dirty.drain() {
-                    if let Some((g, m)) = self.mixer.get(input) {
-                        let req = Request::MixerNote { input, gain_db: Some(g), mute: Some(m) };
+                for t in dirty.drain() {
+                    if let Some((g, m)) = self.mixer.get(t) {
+                        let (input, output) = t.fields();
+                        let req = Request::MixerNote { input, output, gain_db: Some(g), mute: Some(m) };
                         if let Err(e) = dc_proto::agent::call(AGENT_SOCKET, &req, Duration::from_secs(2)) {
                             warn!("mixer MIDI: cannot save the level ({e})");
                         }
@@ -278,25 +299,27 @@ impl MidiControl {
         }
     }
 
-    fn handle(&self, cfg: &MixerMidi, c: Ctl, pickup: &mut HashMap<String, Pickup>, dirty: &mut HashSet<Option<usize>>) {
+    fn handle(&self, cfg: &MixerMidi, c: Ctl, pickup: &mut HashMap<String, Pickup>, dirty: &mut HashSet<MixTarget>) {
         let Ctl { kind, ch, num, pos, pressed } = c;
         let what = describe(kind, ch, num);
         self.state.lock().unwrap().last = Some(format!("{what} = {:.0}%", pos * 100.0));
 
         let learning = self.learn.lock().unwrap().clone();
-        if let Some((target, action)) = learning {
+        if let Some((target, action, preset)) = learning {
             // Faders and knobs send controllers; for a button, take the press.
             let fits = match action {
                 MidiAction::Gain => kind != MidiKind::Note,
-                MidiAction::Mute => kind != MidiKind::Pb && pressed,
+                _ => kind != MidiKind::Pb && pressed,
             };
             if !fits {
                 return;
             }
             let mut map = cfg.map.clone();
-            map.retain(|e| !(e.target == target && e.action == action) && !(e.kind == kind && e.channel == ch && e.number == num));
-            map.push(MidiMap { target: target.clone(), action, kind, channel: ch, number: num });
-            let label = format!("{what} → {} {}", target_name(&target), if action == MidiAction::Gain { "level" } else { "mute" });
+            map.retain(|e| {
+                !(e.target == target && e.action == action && e.preset == preset) && !(e.kind == kind && e.channel == ch && e.number == num)
+            });
+            map.push(MidiMap { target: target.clone(), action, kind, channel: ch, number: num, preset: preset.clone() });
+            let label = format!("{what} → {}", what_it_does(action, &target, preset.as_deref()));
             info!("mixer MIDI: learned {label}");
             *self.learn.lock().unwrap() = None;
             self.cfg.lock().unwrap().map = map.clone();
@@ -312,6 +335,12 @@ impl MidiControl {
         }
 
         for e in cfg.map.iter().filter(|e| e.kind == kind && e.channel == ch && e.number == num) {
+            if matches!(e.action, MidiAction::RoutePreset | MidiAction::MixPreset) {
+                if pressed {
+                    self.recall(e);
+                }
+                continue;
+            }
             let Some(input) = mixer_target(&e.target) else { continue };
             let Some((gain, mute)) = self.mixer.get(input) else { continue };
             match e.action {
@@ -337,7 +366,25 @@ impl MidiControl {
                         dirty.insert(input);
                     }
                 }
+                MidiAction::RoutePreset | MidiAction::MixPreset => {}
             }
+        }
+    }
+
+    /// A preset button. Mix presets go to the agent; routing presets to the web container, which
+    /// polls the event (the time in ms keeps it increasing across restarts).
+    fn recall(&self, e: &MidiMap) {
+        let Some(name) = e.preset.clone() else { return };
+        if e.action == MidiAction::RoutePreset {
+            info!("mixer MIDI: routing preset \"{name}\"");
+            self.state.lock().unwrap().event = Some(json!({ "seq": dc_core::status::now_ms(), "kind": "route_preset", "name": name }));
+            return;
+        }
+        let req = Request::MixPresetRecall { name: name.clone() };
+        match dc_proto::agent::call(AGENT_SOCKET, &req, Duration::from_secs(3)) {
+            Ok(r) if r.ok => info!("mixer MIDI: mix preset \"{name}\""),
+            Ok(r) => warn!("mixer MIDI: mix preset \"{name}\": {}", r.error.unwrap_or_default()),
+            Err(e) => warn!("mixer MIDI: mix preset \"{name}\": {e}"),
         }
     }
 
