@@ -30,6 +30,18 @@ const REOPEN_EVERY: Duration = Duration::from_secs(2);
 const NOT_CONTROLLERS: &[&str] = &["XUSB", "Loopback"];
 /// How near (as a fader position) a fader must come to the current level to take it over.
 const PICKUP: f64 = 3.0 / 127.0;
+/// Fader position change for one step of an endless knob (about 100 steps bottom to top).
+const KNOB_STEP: f64 = 0.01;
+
+/// Endless knobs (Mackie V-Pots, many controllers' "relative" mode) send a step count with a
+/// sign bit: 1-15 is clockwise, 65-79 counter-clockwise.
+fn knob_steps(v: u8) -> Option<f64> {
+    match v {
+        1..=15 => Some(f64::from(v)),
+        65..=79 => Some(-f64::from(v - 64)),
+        _ => None,
+    }
+}
 
 /// X32 fader law: position 0..1 to dB (bottom = off).
 pub fn pos_to_db(p: f64) -> f64 {
@@ -69,19 +81,21 @@ struct Ctl {
     num: u8,
     pos: f64,
     pressed: bool,
+    /// The 7-bit value (0 for pitch bend).
+    raw: u8,
 }
 
 /// Note-off is a note at 0; pitch bend (Mackie faders) is 14-bit.
 fn decode(m: &[u8]) -> Option<Ctl> {
     let (status, ch) = (m.first()? & 0xf0, m[0] & 0x0f);
-    let seven = |kind, num: u8, v: u8| Ctl { kind, ch, num, pos: f64::from(v) / 127.0, pressed: v > 0 };
+    let seven = |kind, num: u8, v: u8| Ctl { kind, ch, num, pos: f64::from(v) / 127.0, pressed: v > 0, raw: v };
     match (status, m.len()) {
         (0xb0, 3) => Some(seven(MidiKind::Cc, m[1], m[2])),
         (0x90, 3) => Some(seven(MidiKind::Note, m[1], m[2])),
         (0x80, 3) => Some(seven(MidiKind::Note, m[1], 0)),
         (0xe0, 3) => {
             let v = u16::from(m[1]) | u16::from(m[2]) << 7;
-            Some(Ctl { kind: MidiKind::Pb, ch, num: 0, pos: f64::from(v) / 16383.0, pressed: v > 0 })
+            Some(Ctl { kind: MidiKind::Pb, ch, num: 0, pos: f64::from(v) / 16383.0, pressed: v > 0, raw: 0 })
         }
         _ => None,
     }
@@ -243,6 +257,7 @@ impl MidiControl {
         let mut msgs: Vec<Vec<u8>> = Vec::new();
         let mut pickup: HashMap<String, Pickup> = HashMap::new();
         let mut dirty: HashSet<MixTarget> = HashSet::new();
+        let mut last_raw: HashMap<(MidiKind, u8, u8), u8> = HashMap::new();
         let mut leds: HashMap<(MidiKind, u8, u8), bool> = HashMap::new();
         let mut next_save = Instant::now() + SAVE_EVERY;
         while running.load(Ordering::Relaxed) {
@@ -262,6 +277,7 @@ impl MidiControl {
                         let mut st = self.state.lock().unwrap();
                         (st.device, st.name, st.error) = (Some(dev), Some(name), None);
                         parser = StreamParser::default();
+                        last_raw.clear();
                         leds.clear();
                         pickup.clear();
                         port = Some((inp, out));
@@ -288,7 +304,12 @@ impl MidiControl {
                     }
                     for m in &msgs {
                         match decode(m) {
-                            Some(c) => self.handle(&cfg, c, &mut pickup, &mut dirty),
+                            Some(c) => {
+                                // A controller never sends the same position twice in a row; an
+                                // endless knob sends the same step again and again.
+                                let repeat = c.kind == MidiKind::Cc && last_raw.insert((c.kind, c.ch, c.num), c.raw) == Some(c.raw);
+                                self.handle(&cfg, c, repeat, &mut pickup, &mut dirty);
+                            }
                             // Clock and active sensing are not worth showing.
                             None if m[0] < 0xf8 => self.state.lock().unwrap().last = Some(format!("other: {}", hex(m))),
                             None => {}
@@ -323,8 +344,8 @@ impl MidiControl {
         }
     }
 
-    fn handle(&self, cfg: &MixerMidi, c: Ctl, pickup: &mut HashMap<String, Pickup>, dirty: &mut HashSet<MixTarget>) {
-        let Ctl { kind, ch, num, pos, pressed } = c;
+    fn handle(&self, cfg: &MixerMidi, c: Ctl, repeat: bool, pickup: &mut HashMap<String, Pickup>, dirty: &mut HashSet<MixTarget>) {
+        let Ctl { kind, ch, num, pos, pressed, raw } = c;
         let what = describe(kind, ch, num);
         self.state.lock().unwrap().last = Some(format!("{what} = {:.0}%", pos * 100.0));
 
@@ -342,7 +363,7 @@ impl MidiControl {
             map.retain(|e| {
                 !(e.target == target && e.action == action && e.preset == preset) && !(e.kind == kind && e.channel == ch && e.number == num)
             });
-            map.push(MidiMap { target: target.clone(), action, kind, channel: ch, number: num, preset: preset.clone() });
+            map.push(MidiMap { target: target.clone(), action, kind, channel: ch, number: num, preset: preset.clone(), relative: false });
             let label = format!("{what} → {}", what_it_does(action, &target, preset.as_deref()));
             info!("mixer MIDI: learned {label}");
             *self.learn.lock().unwrap() = None;
@@ -363,6 +384,7 @@ impl MidiControl {
             return;
         }
 
+        let mut found_knob = false;
         for e in cfg.map.iter().filter(|e| e.kind == kind && e.channel == ch && e.number == num) {
             if matches!(e.action, MidiAction::RoutePreset | MidiAction::MixPreset) {
                 if pressed {
@@ -373,6 +395,17 @@ impl MidiControl {
             let Some(input) = mixer_target(&e.target) else { continue };
             let Some((gain, mute)) = self.mixer.get(input) else { continue };
             match e.action {
+                MidiAction::Gain if e.relative || (repeat && knob_steps(raw).is_some()) => {
+                    found_knob |= !e.relative;
+                    let Some(steps) = knob_steps(raw) else { continue };
+                    let db = pos_to_db((db_to_pos(gain) + steps * KNOB_STEP).clamp(0.0, 1.0));
+                    // Above the fader's top (+10 dB, set elsewhere): only turning down moves it.
+                    if (steps > 0.0 && db > gain) || (steps < 0.0 && db < gain) {
+                        if self.mixer.set(input, Some(db), None).is_ok() {
+                            dirty.insert(input);
+                        }
+                    }
+                }
                 MidiAction::Gain => {
                     let db = pos_to_db(pos);
                     let p = pickup.entry(e.target.clone()).or_default();
@@ -398,6 +431,29 @@ impl MidiControl {
                 MidiAction::RoutePreset | MidiAction::MixPreset => {}
             }
         }
+        if found_knob {
+            self.mark_knob(kind, ch, num);
+        }
+    }
+
+    /// Remembers that a learned control is an endless knob.
+    fn mark_knob(&self, kind: MidiKind, ch: u8, num: u8) {
+        let map = {
+            let mut cfg = self.cfg.lock().unwrap();
+            for e in cfg.map.iter_mut().filter(|e| e.kind == kind && e.channel == ch && e.number == num && e.action == MidiAction::Gain) {
+                e.relative = true;
+            }
+            cfg.map.clone()
+        };
+        info!("mixer MIDI: {} is an endless knob", describe(kind, ch, num));
+        self.background(move || {
+            let req = Request::Patch { patch: json!({ "mixer_midi": { "map": map } }) };
+            match dc_proto::agent::call(AGENT_SOCKET, &req, Duration::from_secs(3)) {
+                Ok(r) if r.ok => {}
+                Ok(r) => warn!("mixer MIDI: knob not saved: {}", r.error.unwrap_or_default()),
+                Err(e) => warn!("mixer MIDI: knob not saved: {e}"),
+            }
+        });
     }
 
     /// A preset button. Mix presets go to the agent; routing presets to the web container, which
@@ -463,5 +519,15 @@ mod tests {
         assert_eq!((pb.kind, pb.ch, pb.pos), (MidiKind::Pb, 1, 1.0));
         assert_eq!(decode(&[0xe0, 0, 0x40]).unwrap().pos, 8192.0 / 16383.0);
         assert_eq!(decode(&[0xf8]), None);
+    }
+
+    #[test]
+    fn knob_steps_have_a_sign_bit() {
+        assert_eq!(knob_steps(1), Some(1.0));
+        assert_eq!(knob_steps(65), Some(-1.0));
+        assert_eq!(knob_steps(67), Some(-3.0));
+        assert_eq!(knob_steps(0), None);
+        assert_eq!(knob_steps(64), None);
+        assert_eq!(knob_steps(100), None);
     }
 }

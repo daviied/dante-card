@@ -337,7 +337,7 @@ pub enum MidiAction {
 /// One learned control.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MidiMap {
-    /// "1".."8" or "master" (level and mute only).
+    /// "1".."8", "master" or "out1".."out4" (level and mute only).
     #[serde(default)]
     pub target: String,
     pub action: MidiAction,
@@ -349,6 +349,9 @@ pub struct MidiMap {
     /// The preset a button recalls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
+    /// An endless knob that sends steps, not positions (found when it is turned).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub relative: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
