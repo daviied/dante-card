@@ -256,6 +256,15 @@ pre.log { margin: 0; max-height: 65vh; overflow: auto; font-size: 12px; white-sp
 .strip .learns { grid-area: learns; display: flex; flex-direction: column; align-items: center; gap: 0; }
 .strip .learn { font-size: 11px; padding: 2px; }
 .strip .learn.on { color: var(--pending); }
+.strip.out { grid-template-areas: "label label" "meters fader" "val val" "mute mute" "eq eq" "learns learns"; }
+.strip .eq-open { grid-area: eq; width: 100%; }
+.eq-open.on, .eq-on.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.sheet:has(.eq) { width: min(920px, calc(100vw - 24px)); }
+.eq-bands { display: flex; gap: 2px; overflow-x: auto; padding-bottom: 6px; }
+.eq-band { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 34px; flex: 1 0 34px; }
+.eq-band .v { font-size: 11px; font-variant-numeric: tabular-nums; }
+.eq-band span { font-size: 11px; color: var(--muted); }
+.eq-fader { writing-mode: vertical-lr; direction: rtl; height: 200px; width: 28px; accent-color: var(--accent); }
 .midi-line { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
 .midi-line .actions { margin-top: 0; }
 .midi-line .meta { flex-basis: 100%; margin: 0; }

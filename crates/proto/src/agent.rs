@@ -50,6 +50,19 @@ pub enum Request {
         #[serde(default)]
         mute: Option<bool>,
     },
+    /// Live change of a mixer output's graphic EQ (saved shortly after): one band (1-24),
+    /// all bands, and/or on/off.
+    MixerEq {
+        output: usize,
+        #[serde(default)]
+        band: Option<usize>,
+        #[serde(default)]
+        gain_db: Option<f64>,
+        #[serde(default)]
+        bands: Option<Vec<f64>>,
+        #[serde(default)]
+        on: Option<bool>,
+    },
     /// Save a mixer change already made live by the devices service (a MIDI controller).
     MixerNote {
         #[serde(default)]

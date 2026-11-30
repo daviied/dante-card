@@ -1,6 +1,7 @@
 //! Audio building blocks shared by the bridge and the extra Dante devices.
 
 pub mod drift;
+pub mod eq;
 pub mod inferno;
 pub mod media;
 pub mod monitor;

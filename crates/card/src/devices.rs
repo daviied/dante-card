@@ -439,6 +439,10 @@ fn serve_control(bt: Arc<Bluetooth>, mixer: Arc<MixerControl>, midi: Arc<crate::
                         Ok(()) => Response::ok(mixer.status()),
                         Err(e) => Response::err(format!("{e:#}")),
                     },
+                    Ok(Request::MixerEq { output, band, gain_db, bands, on }) => match mixer.set_eq(output, band, gain_db, bands.as_deref(), on) {
+                        Ok(()) => Response::ok(mixer.status()),
+                        Err(e) => Response::err(format!("{e:#}")),
+                    },
                     Ok(Request::MixerLearn { target, action, preset }) => match midi.learn(target, action, preset) {
                         Ok(v) => Response::ok(v),
                         Err(e) => Response::err(format!("{e:#}")),
@@ -496,10 +500,10 @@ fn device_thread(shared: &Arc<Shared>, bw: f64) {
         let mut threads = Vec::new();
         if spec.mixer {
             let (s, mut media) = (shared.clone(), medias.remove(0));
-            let (rx, tx) = (rx_ring.clone().unwrap(), tx_ring.clone().unwrap());
+            let (rx, tx, rate) = (rx_ring.clone().unwrap(), tx_ring.clone().unwrap(), d.sample_rate);
             threads.push(std::thread::spawn(move || {
                 dc_core::rt::set_realtime(RT_PRIORITY);
-                mixer::run(&s.mixer, &rx, &tx, &mut media, &|| s.stopped());
+                mixer::run(&s.mixer, &rx, &tx, &mut media, rate, &|| s.stopped());
             }));
         } else {
             if let (Some(_), Some(ring)) = (&spec.output, rx_ring.clone()) {

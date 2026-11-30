@@ -60,6 +60,13 @@ impl Config {
             i.gain_db = clamp_db(i.gain_db);
         }
         m.master_db = clamp_db(m.master_db);
+        m.eq.resize_with(MIXER_OUTPUTS, OutputEq::default);
+        for e in &mut m.eq {
+            e.bands.resize(EQ_BANDS, 0.0);
+            for g in &mut e.bands {
+                *g = clamp_eq_db(*g);
+            }
+        }
         self.mixer_midi.map.retain(|e| {
             let what = match e.action {
                 MidiAction::Gain | MidiAction::Mute => mixer_target(&e.target).is_some(),
@@ -94,8 +101,26 @@ impl Config {
 pub const MIXER_INPUTS: usize = 8;
 /// Stereo outputs of the mixer: the same mix, each with its own level.
 pub const MIXER_OUTPUTS: usize = 4;
+/// Bands of each mixer output's graphic EQ, see [`eq_freqs`].
+pub const EQ_BANDS: usize = 24;
+/// Cut and boost limit of an EQ band.
+pub const EQ_MAX_DB: f64 = 12.0;
 pub const MIN_DB: f64 = -90.0;
 pub const MAX_DB: f64 = 12.0;
+
+/// Centre frequencies of the EQ bands: 20 Hz to 20 kHz in equal steps on a log scale
+/// (0.43 octave apart).
+pub fn eq_freqs() -> [f64; EQ_BANDS] {
+    std::array::from_fn(|i| 20.0 * 1000f64.powf(i as f64 / (EQ_BANDS - 1) as f64))
+}
+
+pub fn clamp_eq_db(v: f64) -> f64 {
+    if v.is_finite() {
+        v.clamp(-EQ_MAX_DB, EQ_MAX_DB)
+    } else {
+        0.0
+    }
+}
 
 pub fn clamp_db(v: f64) -> f64 {
     if v.is_finite() { v.clamp(MIN_DB, MAX_DB) } else { 0.0 }
@@ -256,6 +281,22 @@ pub struct Mixer {
     pub master_mute: bool,
     /// Stereo outputs (the same mix, own level each).
     pub outputs: Vec<MixerInput>,
+    /// Graphic EQ of each output.
+    pub eq: Vec<OutputEq>,
+}
+
+/// A mixer output's graphic EQ: gain in dB per band ([`EQ_BANDS`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OutputEq {
+    pub on: bool,
+    pub bands: Vec<f64>,
+}
+
+impl Default for OutputEq {
+    fn default() -> Self {
+        Self { on: true, bands: vec![0.0; EQ_BANDS] }
+    }
 }
 
 impl Default for Mixer {
@@ -267,6 +308,7 @@ impl Default for Mixer {
             master_db: 0.0,
             master_mute: false,
             outputs: (1..=MIXER_OUTPUTS).map(|i| MixerInput { label: format!("Out {i}"), ..Default::default() }).collect(),
+            eq: vec![OutputEq::default(); MIXER_OUTPUTS],
         }
     }
 }

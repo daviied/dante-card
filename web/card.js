@@ -140,6 +140,7 @@ async function mixerLive() {
     try {
       C.live = await agent("mixer");
       updateStrips($("#mixer-body"), C.live);
+      updateEqSheet(C.live);
     } catch {
       C.live = null;
     }
@@ -186,12 +187,14 @@ function stripStatus(m, k) {
 
 function strip(key, label, gain, mute, peaks) {
   const v = gain <= -89.5 ? FADER_MIN : Math.max(FADER_MIN, gain);
-  return `<div class="strip" data-input="${key}">
+  const out = String(key).startsWith("out");
+  return `<div class="strip ${out ? "out" : ""}" data-input="${key}">
     <input class="label" value="${esc(label)}" ${key === "master" ? "disabled" : ""} maxlength="24" aria-label="Name">
     <div class="meters">${peaks.map((p) => `<div class="meter"><i style="height:${meterPct(p)}%"></i></div>`).join("")}</div>
     <input type="range" class="fader" min="${FADER_MIN}" max="12" step="0.5" value="${v}" aria-label="${esc(label)} level">
     <b class="val">${db(gain)}</b>
     <button class="btn small mute ${mute ? "on" : ""}">Mute</button>
+    ${out ? `<button class="btn small eq-open" title="24-band graphic EQ">EQ</button>` : ""}
     <div class="learns">${learnBtn(key, "gain")}${learnBtn(key, "mute")}</div>
   </div>`;
 }
@@ -206,7 +209,7 @@ function renderMixer() {
     return;
   }
   const head = `<div class="card"><h3>Mixer device <span class="tag ${cfg.enabled ? "good" : ""}">${cfg.enabled ? "on" : "off"}</span></h3>
-    <p class="meta">8 stereo inputs mixed to one stereo mix (Dante device “${esc(cfg.name)}”), for when no console is connected. The mix goes to 4 stereo Dante outputs, each with its own level and mute. Route sources to its inputs and its outputs to the USB card, a Bluetooth speaker or other Dante devices.</p>
+    <p class="meta">8 stereo inputs mixed to one stereo mix (Dante device “${esc(cfg.name)}”), for when no console is connected. The mix goes to 4 stereo Dante outputs, each with its own 24-band EQ, level and mute. Route sources to its inputs and its outputs to the USB card, a Bluetooth speaker or other Dante devices.</p>
     <div class="actions"><button class="btn small ${cfg.enabled ? "" : "accent"}" id="mixer-toggle">${cfg.enabled ? "Turn off" : "Turn on"}</button>${m?.late_blocks ? `<span class="tag bad">${m.late_blocks} late blocks</span>` : ""}</div>
     ${midiCard()}</div>`;
   const sig = `${cfg.enabled}|${JSON.stringify(midiMap())}|${JSON.stringify(C.status?.devices?.mixer_midi?.learning || null)}|${JSON.stringify(C.config?.mixer_presets || [])}`;
@@ -242,9 +245,100 @@ function updateStrips(root, m) {
       el.querySelector(".val").textContent = db(x.gain_db);
       el.querySelector(".mute").classList.toggle("on", x.mute);
     }
+    el.querySelector(".eq-open")?.classList.toggle("on", eqActive(x.eq));
     el.querySelectorAll(".meter i").forEach((bar, i) => (bar.style.height = meterPct(x.peak_db?.[i]) + "%"));
   });
 }
+
+// ---- Output EQ (24 bands, in a sheet) ------------------------------------------------------
+
+const EQ_MAX = 12;
+const eqActive = (eq) => !!eq?.on && (eq.bands || []).some((g) => g !== 0);
+const hz = (f) => (f < 1000 ? `${Math.round(f)}` : `${(f / 1000).toFixed(f < 10000 ? 1 : 0)}k`);
+const eqDb = (g) => `${g > 0 ? "+" : ""}${g.toFixed(1)}`;
+
+function openEq(o) {
+  const m = mixerStatus();
+  const eq = m?.outputs?.[o - 1]?.eq;
+  if (!eq) return toast("The mixer does not answer", true);
+  const label = C.config?.mixer?.outputs?.[o - 1]?.label || `Out ${o}`;
+  const bands = (m.eq_freqs || []).map((f, b) => `<div class="eq-band">
+      <b class="v">${eqDb(eq.bands[b] ?? 0)}</b>
+      <input type="range" class="eq-fader" min="${-EQ_MAX}" max="${EQ_MAX}" step="0.5" value="${eq.bands[b] ?? 0}" data-band="${b + 1}" aria-label="${hz(f)} Hz">
+      <span>${hz(f)}</span></div>`).join("");
+  openSheet(`EQ: ${label}`, `<div class="eq" data-out="${o}">
+    <div class="actions"><button class="btn small eq-on ${eq.on ? "on" : ""}">${eq.on ? "EQ on" : "EQ off"}</button><button class="btn small eq-flat">Flat</button>
+    <span class="muted">±${EQ_MAX} dB · double-click a band for 0</span></div>
+    <div class="eq-bands">${bands}</div></div>`);
+}
+
+// Changes from other clients while the sheet is open.
+function updateEqSheet(m) {
+  const root = sheet.open && sheet.querySelector(".eq");
+  if (!root || Date.now() - (+root.dataset.moved || 0) < 1500) return;
+  const eq = m.outputs?.[root.dataset.out - 1]?.eq;
+  if (!eq) return;
+  root.querySelectorAll(".eq-fader").forEach((f) => {
+    const g = eq.bands[f.dataset.band - 1] ?? 0;
+    if (document.activeElement !== f) {
+      f.value = g;
+      f.previousElementSibling.textContent = eqDb(g);
+    }
+  });
+  const on = root.querySelector(".eq-on");
+  on.classList.toggle("on", eq.on);
+  on.textContent = eq.on ? "EQ on" : "EQ off";
+}
+
+const sendEq = (() => {
+  const timers = {};
+  const pending = {};
+  return (output, band, gain) => {
+    const key = `${output}/${band}`;
+    pending[key] = gain;
+    if (timers[key]) return;
+    const flush = () => {
+      if (pending[key] === undefined) { timers[key] = null; return; }
+      const g = pending[key];
+      delete pending[key];
+      agent("mixer_eq", { output, band, gain_db: g }).catch((e) => toast(e.message, true));
+      timers[key] = setTimeout(flush, 60);
+    };
+    flush();
+  };
+})();
+
+sheet.addEventListener("input", (e) => {
+  if (!e.target.classList.contains("eq-fader")) return;
+  const root = e.target.closest(".eq");
+  root.dataset.moved = Date.now();
+  e.target.previousElementSibling.textContent = eqDb(+e.target.value);
+  sendEq(+root.dataset.out, +e.target.dataset.band, +e.target.value);
+});
+sheet.addEventListener("dblclick", (e) => {
+  if (!e.target.classList.contains("eq-fader")) return;
+  e.target.value = 0;
+  e.target.dispatchEvent(new Event("input", { bubbles: true }));
+});
+sheet.addEventListener("click", (e) => {
+  const root = e.target.closest(".eq");
+  if (!root) return;
+  const output = +root.dataset.out;
+  root.dataset.moved = Date.now();
+  if (e.target.classList.contains("eq-on")) {
+    const on = !e.target.classList.contains("on");
+    e.target.classList.toggle("on", on);
+    e.target.textContent = on ? "EQ on" : "EQ off";
+    agent("mixer_eq", { output, on }).catch((ex) => toast(ex.message, true));
+  } else if (e.target.classList.contains("eq-flat")) {
+    if (!confirm("Set all 24 bands to 0 dB?")) return;
+    root.querySelectorAll(".eq-fader").forEach((f) => {
+      f.value = 0;
+      f.previousElementSibling.textContent = eqDb(0);
+    });
+    agent("mixer_eq", { output, bands: Array(root.querySelectorAll(".eq-fader").length).fill(0) }).catch((ex) => toast(ex.message, true));
+  }
+});
 
 const sendLevel = (() => {
   const last = {};
@@ -335,6 +429,8 @@ $("#mixer-body").addEventListener("click", (e) => {
     if (mp.dataset.op === "save") return confirm(`Replace “${name}” with the current levels?`) && cardAct(() => agent("mix_preset_save", { name }), "Saved");
     if (mp.dataset.op === "delete") return confirm(`Delete mix preset “${name}”?`) && cardAct(() => agent("mix_preset_delete", { name }), "Deleted");
   }
+  const eqb = e.target.closest(".eq-open");
+  if (eqb) return openEq(+eqb.closest(".strip").dataset.input.slice(3));
   const b = e.target.closest(".mute");
   if (!b) return;
   const el = b.closest(".strip");

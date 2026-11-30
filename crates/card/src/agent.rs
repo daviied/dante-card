@@ -105,6 +105,13 @@ fn handle(state: &State, req: Request) -> Result<Response> {
             }
             reply
         }
+        Request::MixerEq { output, band, gain_db, bands, on } => {
+            let reply = forward(&Request::MixerEq { output, band, gain_db, bands: bands.clone(), on });
+            if reply.ok {
+                note_eq(state, output, band.zip(gain_db), bands.as_deref(), on);
+            }
+            reply
+        }
         Request::MixerNote { input, output, gain_db, mute } => {
             note_mixer(state, MixTarget::from_request(input, output).map_err(|e| anyhow!(e))?, gain_db, mute);
             Response::ok(Value::Null)
@@ -307,6 +314,23 @@ fn note_mixer(state: &State, t: MixTarget, gain_db: Option<f64>, mute: Option<bo
     *d = Some((Instant::now() + MIXER_SAVE_DELAY, patch));
 }
 
+/// Remembers a live EQ change for the delayed save. Bands are keyed by 0-based index.
+fn note_eq(state: &State, output: usize, one: Option<(usize, f64)>, bands: Option<&[f64]>, on: Option<bool>) {
+    let mut d = state.mixer_dirty.lock().unwrap();
+    let mut patch = d.take().map(|(_, p)| p).unwrap_or_else(|| json!({}));
+    let e = &mut patch["eq"][output.saturating_sub(1).to_string()];
+    for (i, g) in bands.unwrap_or(&[]).iter().enumerate() {
+        e["bands"][i.to_string()] = (*g).into();
+    }
+    if let Some((b, g)) = one {
+        e["bands"][b.saturating_sub(1).to_string()] = g.into();
+    }
+    if let Some(on) = on {
+        e["on"] = on.into();
+    }
+    *d = Some((Instant::now() + MIXER_SAVE_DELAY, patch));
+}
+
 /// Saves pending mixer levels once they have been still for a moment (or now, at exit).
 fn flush_mixer(state: &State, now: bool) {
     let pending = {
@@ -329,6 +353,7 @@ fn flush_mixer(state: &State, now: bool) {
 
 /// `inputs` in the pending patch is keyed by 0-based index.
 fn apply_mixer_patch(cfg: &mut Config, p: &Value) {
+    cfg.sanitize();
     let m = &mut cfg.mixer;
     if let Some(g) = p["master_db"].as_f64() {
         m.master_db = g;
@@ -344,6 +369,17 @@ fn apply_mixer_patch(cfg: &mut Config, p: &Value) {
             }
             if let Some(b) = e["mute"].as_bool() {
                 f.mute = b;
+            }
+        }
+    }
+    for (k, e) in p["eq"].as_object().into_iter().flatten() {
+        let Some(q) = k.parse::<usize>().ok().and_then(|i| m.eq.get_mut(i)) else { continue };
+        if let Some(b) = e["on"].as_bool() {
+            q.on = b;
+        }
+        for (i, g) in e["bands"].as_object().into_iter().flatten() {
+            if let (Some(slot), Some(g)) = (i.parse::<usize>().ok().and_then(|i| q.bands.get_mut(i)), g.as_f64()) {
+                *slot = g;
             }
         }
     }
@@ -464,5 +500,9 @@ mod tests {
         assert_eq!(c.mixer.master_db, -3.0);
         assert_eq!(c.mixer.inputs[1].gain_db, -10.0);
         assert!(c.mixer.inputs[1].mute && !c.mixer.inputs[0].mute);
+        let p = json!({ "eq": { "2": { "on": false, "bands": { "23": 30.0, "0": -4.5 } } } });
+        apply_mixer_patch(&mut c, &p);
+        let e = &c.mixer.eq[2];
+        assert!(!e.on && e.bands[0] == -4.5 && e.bands[23] == 12.0 && e.bands[1] == 0.0);
     }
 }

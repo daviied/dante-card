@@ -13,6 +13,9 @@
 //! | `/dc/mixer/{1-8}/gain`, `/dc/mixer/master/gain` | dB | Mixer level |
 //! | `/dc/mixer/{1-8}/mute`, `/dc/mixer/master/mute` | 0/1 | Mixer mute |
 //! | `/dc/mixer/out{1-4}/gain`, `/dc/mixer/out{1-4}/mute` | dB, 0/1 | Mixer output level, mute |
+//! | `/dc/mixer/out{1-4}/eq/{1-24}` | dB (-12 to 12) | Mixer output EQ band |
+//! | `/dc/mixer/out{1-4}/eq/on` | 0/1 | Mixer output EQ on/off |
+//! | `/dc/mixer/out{1-4}/eq/flat` | none | All EQ bands of an output to 0 dB |
 //! | `/dc/mixer/enabled` | 0/1 | Mixer device on/off |
 //! | `/dc/spotify` | 0/1 | Spotify on/off |
 //! | `/dc/status` | none | Send all feedback now |
@@ -273,6 +276,15 @@ impl Osc {
             }
             ["mixer", "enabled"] => {
                 patch(json!({ "mixer": { "enabled": b(0)? } }))?;
+            }
+            ["mixer", which, "eq", what] => {
+                let output = which.strip_prefix("out").and_then(|o| o.parse::<usize>().ok()).ok_or_else(|| anyhow!("EQ is on out1-out4"))?;
+                let eq = |band, gain_db, bands, on| agent(Request::MixerEq { output, band, gain_db, bands, on });
+                match *what {
+                    "on" => eq(None, None, None, Some(b(0)?))?,
+                    "flat" => eq(None, None, Some(vec![0.0; dc_proto::config::EQ_BANDS]), None)?,
+                    band => eq(Some(band.parse().map_err(|_| anyhow!("EQ band is 1-24, on or flat"))?), Some(f(0)?), None, None)?,
+                };
             }
             ["mixer", which, what] => {
                 let (input, output) = dc_proto::config::mixer_target(which)
