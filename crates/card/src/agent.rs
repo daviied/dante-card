@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use dc_proto::agent::{self, Request, Response, AGENT_SOCKET, DEVICES_SOCKET, MAX_LINE, SERVICES};
-use dc_proto::config::{find_mix_preset, merge_patch, valid_device_name, Config, MixPreset, MixPresetInput, MixTarget, CONFIG_PATH};
+use dc_proto::config::{find_mix_preset, merge_patch, valid_device_name, Config, MixPreset, MixPresetInput, MixTarget, OutputEq, CONFIG_PATH};
 use log::{info, warn};
 use serde_json::{json, Value};
 
@@ -205,6 +205,10 @@ fn mix_preset_save(state: &State, name: &str) -> Result<MixPreset> {
         outputs: faders("outputs"),
         master_db: m["master_db"].as_f64().unwrap_or(0.0),
         master_mute: m["master_mute"].as_bool().unwrap_or(false),
+        eq: m["outputs"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|o| serde_json::from_value::<OutputEq>(o["eq"].clone()).ok()).collect())
+            .unwrap_or_default(),
     };
     edit_config(state, |c| match c.mixer_presets.iter_mut().find(|p| p.name == preset.name) {
         Some(p) => *p = preset.clone(),
@@ -231,6 +235,13 @@ fn mix_preset_recall(state: &State, key: &str) -> Result<String> {
             bail!(r.error.unwrap_or_else(|| "the mixer does not answer".into()));
         }
         note_mixer(state, t, Some(g), Some(m));
+    }
+    for (o, e) in p.eq.iter().enumerate() {
+        let r = forward(&Request::MixerEq { output: o + 1, band: None, gain_db: None, bands: Some(e.bands.clone()), on: Some(e.on) });
+        if !r.ok {
+            bail!(r.error.unwrap_or_else(|| "the mixer does not answer".into()));
+        }
+        note_eq(state, o + 1, None, Some(&e.bands), Some(e.on));
     }
     info!("mix preset \"{}\" recalled", p.name);
     Ok(p.name)

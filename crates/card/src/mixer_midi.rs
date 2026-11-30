@@ -43,6 +43,21 @@ fn knob_steps(v: u8) -> Option<f64> {
     }
 }
 
+/// Fader position (0..1) to dB: the X32 law, scaled so the top is `top_db`.
+fn fader_to_db(p: f64, top_db: f64) -> f64 {
+    pos_to_db(p.clamp(0.0, 1.0) * db_to_pos(top_db))
+}
+
+/// dB to fader position; above the top is 1.
+fn db_to_fader(db: f64, top_db: f64) -> f64 {
+    let top = db_to_pos(top_db);
+    if top <= 0.0 {
+        1.0
+    } else {
+        (db_to_pos(db) / top).min(1.0)
+    }
+}
+
 /// X32 fader law: position 0..1 to dB (bottom = off).
 pub fn pos_to_db(p: f64) -> f64 {
     let p = p.clamp(0.0, 1.0);
@@ -398,8 +413,9 @@ impl MidiControl {
                 MidiAction::Gain if e.relative || (repeat && knob_steps(raw).is_some()) => {
                     found_knob |= !e.relative;
                     let Some(steps) = knob_steps(raw) else { continue };
-                    let db = pos_to_db((db_to_pos(gain) + steps * KNOB_STEP).clamp(0.0, 1.0));
-                    // Above the fader's top (+10 dB, set elsewhere): only turning down moves it.
+                    let top = cfg.fader_top_db;
+                    let db = fader_to_db(db_to_fader(gain, top) + steps * KNOB_STEP, top);
+                    // Above the fader's top (set elsewhere): only turning down moves it.
                     if (steps > 0.0 && db > gain) || (steps < 0.0 && db < gain) {
                         if self.mixer.set(input, Some(db), None).is_ok() {
                             dirty.insert(input);
@@ -407,13 +423,14 @@ impl MidiControl {
                     }
                 }
                 MidiAction::Gain => {
-                    let db = pos_to_db(pos);
+                    let db = fader_to_db(pos, cfg.fader_top_db);
                     let p = pickup.entry(e.target.clone()).or_default();
                     if p.last_db.is_some_and(|l| (l - gain).abs() > 0.05) {
                         p.picked = false;
                     }
                     if !p.picked {
-                        let cur = db_to_pos(gain);
+                        // A level above the top is taken over at the top.
+                        let cur = db_to_fader(gain, cfg.fader_top_db);
                         let crossed = p.last_pos.is_some_and(|l| (l - cur).signum() != (pos - cur).signum());
                         p.picked = (pos - cur).abs() <= PICKUP || crossed;
                     }
@@ -507,6 +524,16 @@ mod tests {
             assert!((db_to_pos(pos_to_db(p)) - p).abs() < 1e-9, "{v}");
         }
         assert_eq!(db_to_pos(12.0), 1.0);
+        // Top at 0 dB: the fader's top is 0 dB, its middle is lower than with the X32 law.
+        assert!(fader_to_db(1.0, 0.0).abs() < 1e-9);
+        assert!((fader_to_db(1.0, 10.0) - 10.0).abs() < 1e-9);
+        assert!(fader_to_db(0.5, 0.0) < pos_to_db(0.5));
+        assert_eq!(fader_to_db(0.0, 0.0), MIN_DB);
+        assert_eq!(db_to_fader(6.0, 0.0), 1.0);
+        for v in 1..=127 {
+            let p = f64::from(v) / 127.0;
+            assert!((db_to_fader(fader_to_db(p, -10.0), -10.0) - p).abs() < 1e-9, "{v}");
+        }
     }
 
     #[test]

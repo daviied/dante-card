@@ -74,6 +74,17 @@ impl Config {
             };
             what && e.channel < 16 && e.number < 128
         });
+        let t = &mut self.mixer_midi.fader_top_db;
+        *t = if t.is_finite() { t.clamp(FADER_TOP_RANGE.0, FADER_TOP_RANGE.1) } else { 10.0 };
+        for p in &mut self.mixer_presets {
+            p.eq.truncate(MIXER_OUTPUTS);
+            for e in &mut p.eq {
+                e.bands.resize(EQ_BANDS, 0.0);
+                for g in &mut e.bands {
+                    *g = clamp_eq_db(*g);
+                }
+            }
+        }
         let c = &mut self.clock;
         fix(c.hold_s > 120, "clock.hold_s -> 10", &mut || c.hold_s = 10);
         for name in [&mut self.bridge.name, &mut self.usb_audio.name, &mut self.spotify.name, &mut self.mixer.name] {
@@ -411,6 +422,8 @@ pub struct MixPreset {
     pub master_db: f64,
     pub master_mute: bool,
     pub outputs: Vec<MixPresetInput>,
+    /// Output EQs (empty in presets saved before the EQ: recall leaves the EQ as it is).
+    pub eq: Vec<OutputEq>,
 }
 
 /// A mix preset by name (any case) or 1-based number.
@@ -429,11 +442,17 @@ pub struct MixerMidi {
     /// ALSA card ("hw:nanoKONTROLST", "port:1-2") or "auto": the first MIDI card that is not the console.
     pub device: String,
     pub map: Vec<MidiMap>,
+    /// Level of a fader (or knob) at the top, in dB ([`FADER_TOP_RANGE`]). The X32 fader law
+    /// is scaled to it, so lower values give finer control.
+    pub fader_top_db: f64,
 }
+
+/// Lowest and highest MIDI fader top.
+pub const FADER_TOP_RANGE: (f64, f64) = (-30.0, 10.0);
 
 impl Default for MixerMidi {
     fn default() -> Self {
-        Self { enabled: true, device: "auto".into(), map: Vec::new() }
+        Self { enabled: true, device: "auto".into(), map: Vec::new(), fader_top_db: 10.0 }
     }
 }
 

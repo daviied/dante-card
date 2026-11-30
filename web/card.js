@@ -374,7 +374,7 @@ $("#mixer-body").addEventListener("dblclick", (e) => {
 function mixPresetsCard() {
   const list = C.config?.mixer_presets || [];
   return `<div class="card"><h3>Mix presets</h3>
-    <p class="meta">Saved levels and mutes of all 8 inputs, the master and the 4 outputs. Recall from here, from OSC (/dc/mixpreset/recall) or with a learned MIDI button.</p>
+    <p class="meta">Saved levels and mutes of all 8 inputs, the master and the 4 outputs, and the output EQs. Recall from here, from OSC (/dc/mixpreset/recall) or with a learned MIDI button.</p>
     <form class="row" id="mixpreset-save"><input name="name" placeholder="Preset name, e.g. Background music" maxlength="64" required><button class="btn small accent">Save current levels</button></form>
     <div class="bt-list">${list.map((p, i) => `<div class="bt-row"><span><b>${i + 1}. ${esc(p.name)}</b></span><span class="actions">
       <button class="btn small accent" data-mixpreset="${esc(p.name)}" data-op="recall">Recall</button>
@@ -411,7 +411,9 @@ function midiCard() {
       <button class="btn small" id="midi-toggle">${on ? "Turn MIDI off" : "Turn MIDI on"}</button>
       ${n ? '<button class="btn small danger-ghost" id="midi-clear">Clear MIDI map</button>' : ""}
     </span>
-    <p class="meta">Click “MIDI fader” or “MIDI mute” under a strip, then move the control. A fader takes over when it reaches the current level.</p>
+    <label class="row fader-top">Fader top <select id="fader-top">${[10, 6, 5, 3, 0, -5, -10]
+      .map((v) => `<option value="${v}" ${v === (C.config?.mixer_midi?.fader_top_db ?? 10) ? "selected" : ""}>${v > 0 ? "+" : ""}${v} dB</option>`).join("")}</select></label>
+    <p class="meta">Click “MIDI fader” or “MIDI mute” under a strip, then move the control. A fader takes over when it reaches the current level. Fader top is the level with a MIDI fader all the way up.</p>
   </div>`;
 }
 
@@ -441,6 +443,7 @@ $("#mixer-body").addEventListener("click", (e) => {
   agent("mixer", { ...targetArgs(k), mute: on }).catch((ex) => toast(ex.message, true));
 });
 $("#mixer-body").addEventListener("change", (e) => {
+  if (e.target.id === "fader-top") return patch({ mixer_midi: { fader_top_db: +e.target.value } }, "Fader top changed");
   if (!e.target.classList.contains("label")) return;
   const k = e.target.closest(".strip").dataset.input;
   const list = k.startsWith("out") ? "outputs" : "inputs";
