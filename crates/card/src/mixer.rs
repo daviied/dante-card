@@ -218,11 +218,13 @@ pub fn run(ctl: &Arc<MixerControl>, rx: &Arc<SharedRing>, tx: &Arc<SharedRing>, 
                 ctl.late.fetch_add(1, Ordering::Relaxed);
             }
             rx.read_frames_raw(pos, BLOCK, &mut raw);
+            crate::tap::note("Mixer in", &raw);
             ctl.in_peaks.note(&raw, INPUT_CHANNELS);
             for (d, s) in input.iter_mut().zip(&raw) {
                 *d = *s as f32;
             }
             mix(&input, &mut mixed, &mut out, &mut g, &gt, &mut o, &ot);
+            crate::tap::note("Mixer out", &out);
             ctl.mix_peaks.note(&mixed, 2);
             ctl.out_peaks.note(&out, OUTPUT_CHANNELS);
             for (f, frame) in out.chunks_exact(OUTPUT_CHANNELS).enumerate() {

@@ -20,6 +20,7 @@ mod ptp;
 #[allow(dead_code)]
 mod rtpmidi;
 mod settings;
+mod tap;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -67,6 +68,7 @@ fn main() -> Result<()> {
         }
         Cmd::Devices => {
             spawn_signal_watcher(running.clone());
+            tap::start();
             devices::run(running)
         }
         Cmd::Ptp => {

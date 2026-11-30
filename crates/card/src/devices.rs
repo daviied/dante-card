@@ -641,6 +641,7 @@ struct Output {
     /// Measure the queue by the buffer's fill level. A Bluetooth stream's reported delay also
     /// holds the radio and speaker latency, which moves by 100 ms and more.
     by_fill: bool,
+    tap_name: String,
 }
 
 impl Output {
@@ -665,7 +666,7 @@ impl Output {
         let latency_ms = ((stream.buffer() + n) as f64 + TAPS as f64 / 2.0 * rate as f64 / dr) * 1000.0 / rate as f64;
         info!("\"{}\" playing on {device}: {rate} Hz, period {n}, {latency_ms:.1} ms after the Dante latency", d.name);
         dir.set(Report { state: "running", message: None, device: Some(device), rate, channels: stream.channels(), period: n, latency_ms });
-        Ok(Self { stream, rx, by_fill: !ep.usb_card })
+        Ok(Self { stream, rx, by_fill: !ep.usb_card, tap_name: format!("{} out", d.name) })
     }
 
     /// Pre-filling the whole buffer reaches the start threshold, which starts playback.
@@ -696,6 +697,7 @@ impl Output {
             self.rx.process(now, delay, n);
             let out = &mut self.rx.out[..n * ch];
             apply_gain(out, ch, &mut gain, shared.gain.load() as f32);
+            crate::tap::note(&self.tap_name, out);
             shared.out.peaks.note(out, ch);
             if let Err(e) = self.stream.write(out) {
                 if e.errno() == libc::ENODEV {
@@ -717,6 +719,7 @@ struct Input {
     buf: Vec<i32>,
     /// No audio for this long means the source stopped sending (a paused phone).
     idle_after_ms: u32,
+    tap_name: String,
 }
 
 impl Input {
@@ -745,7 +748,7 @@ impl Input {
         info!("\"{}\" recording from {device}: {rate} Hz, period {n}", d.name);
         dir.set(Report { state: "idle", message: None, device: Some(device), rate, channels: ch, period: n, latency_ms });
         let idle_after_ms = ((4 * n) as f64 * 1000.0 / rate as f64).max(150.0) as u32;
-        Ok(Self { buf: vec![0; n * ch], stream, tx, idle_after_ms })
+        Ok(Self { buf: vec![0; n * ch], stream, tx, idle_after_ms, tap_name: format!("{} in", d.name) })
     }
 
     fn start(&mut self) -> Result<()> {
@@ -798,6 +801,7 @@ impl Input {
                 shared.inp.set_state("running");
             }
             apply_gain(&mut self.buf, ch, &mut gain, shared.gain.load() as f32);
+            crate::tap::note(&self.tap_name, &self.buf);
             shared.inp.peaks.note(&self.buf, ch);
             let pending = self.stream.avail().unwrap_or(0).max(0) as f64;
             self.tx.process(media.now_rel(), &self.buf, pending);
