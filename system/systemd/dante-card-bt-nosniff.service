@@ -1,0 +1,15 @@
+[Unit]
+Description=Bluetooth: no sniff (power-save) mode, so A2DP audio gets the full link rate
+# In sniff mode the link to a speaker or headphones carried one packet pair per ~230 ms:
+# about 1/6 of SBC audio, heard as cut-outs.
+After=bluetooth.service
+Requires=bluetooth.service
+PartOf=bluetooth.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'for i in $(seq 30); do hciconfig hci0 lp RSWITCH && exit 0; sleep 1; done; exit 1'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=bluetooth.service

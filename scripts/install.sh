@@ -133,7 +133,7 @@ for svc in systemd-timesyncd chrony chronyd ntp; do
 done
 
 systemctl daemon-reload
-systemctl enable bluetooth.service bluealsa.service
+systemctl enable bluetooth.service bluealsa.service dante-card-bt-nosniff.service
 systemctl restart bluetooth.service bluealsa.service || true
 # bluez-alsa-utils' player would take each phone's audio and play it on the default card.
 systemctl disable --now bluealsa-aplay.service 2>/dev/null || true
