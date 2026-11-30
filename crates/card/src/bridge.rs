@@ -235,7 +235,6 @@ impl Session {
             dev_rate: usb_rate,
             rx_margin: 0.0,
             tx_lead: DANTE_MAX_FRAMES_PER_PACKET,
-            tx_latency: a.latency_us as f64 * rate as f64 / 1e6,
             resync_threshold: (rate as f64 / 100.0).max(4.0 * period_ref),
         };
         let rx = RxPath::new(rx_ring.clone(), playback.channels(), mon.rx.clone(), &tuning);

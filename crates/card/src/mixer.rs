@@ -5,7 +5,7 @@
 //!
 //! Both rings are on the PTP media clock, so there is no resampling: every block the thread
 //! reads the inputs that are final (presentation time before now) and writes the mix
-//! [`DELAY`] samples later, ahead of where the Dante transmitter reads.
+//! [`DELAY`] samples later, ahead of where the Dante transmitter reads (now, see dc_core::ring).
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -25,8 +25,8 @@ pub const OUTPUT_CHANNELS: usize = 2 * MIXER_OUTPUTS;
 /// Samples per block (1 ms at 48 kHz).
 const BLOCK: usize = 48;
 /// Output position minus input position: one block of wake-up jitter, one block of work,
-/// the largest packet the transmitter reads at once, and a margin.
-const DELAY: i64 = (2 * BLOCK) as i64 + DANTE_MAX_FRAMES_PER_PACKET as i64 + 16;
+/// the largest packet the transmitter reads at once, and 5 ms for CPU stalls (4.3 ms seen).
+const DELAY: i64 = (2 * BLOCK) as i64 + DANTE_MAX_FRAMES_PER_PACKET as i64 + 240;
 
 /// One level and mute.
 #[derive(Default)]
@@ -186,7 +186,7 @@ fn mix(input: &[f32], mix: &mut [i32], out: &mut [i32], g: &mut [f32; MIXER_INPU
 }
 
 /// Runs the mixer until `stop` is true.
-pub fn run(ctl: &Arc<MixerControl>, rx: &Arc<SharedRing>, tx: &Arc<SharedRing>, media: &mut MediaTime, tx_latency: f64, stop: &dyn Fn() -> bool) {
+pub fn run(ctl: &Arc<MixerControl>, rx: &Arc<SharedRing>, tx: &Arc<SharedRing>, media: &mut MediaTime, stop: &dyn Fn() -> bool) {
     let mut input = vec![0f32; BLOCK * INPUT_CHANNELS];
     let mut raw = vec![0i32; BLOCK * INPUT_CHANNELS];
     let mut mixed = vec![0i32; BLOCK * 2];
@@ -213,8 +213,8 @@ pub fn run(ctl: &Arc<MixerControl>, rx: &Arc<SharedRing>, tx: &Arc<SharedRing>, 
         };
         let (gt, ot) = (ctl.gains(), ctl.out_gains());
         while pos + BLOCK as i64 <= final_end {
-            // The transmitter reads `now - tx_latency` onwards: writing behind that is too late.
-            if pos + DELAY < (now - tx_latency) as i64 + DANTE_MAX_FRAMES_PER_PACKET as i64 {
+            // The transmitter reads from now to one packet beyond: writing behind that is too late.
+            if pos + DELAY < now as i64 + DANTE_MAX_FRAMES_PER_PACKET as i64 {
                 ctl.late.fetch_add(1, Ordering::Relaxed);
             }
             rx.read_frames_raw(pos, BLOCK, &mut raw);

@@ -29,10 +29,9 @@ pub struct Tuning {
     pub dev_rate: u32,
     /// RX: extra samples kept between "data is final" and what we read.
     pub rx_margin: f64,
-    /// TX: samples kept ahead of the transmitter's read position, beyond one period.
+    /// TX: samples kept ahead of the transmitter's read position (the media clock now),
+    /// beyond one period. At least one packet, plus room for wake-up delays.
     pub tx_lead: f64,
-    /// TX: how far behind the media clock the transmitter reads (Inferno's TX latency).
-    pub tx_latency: f64,
     /// Phase errors above this are fixed by jumping instead of slewing.
     pub resync_threshold: f64,
 }
@@ -184,7 +183,6 @@ pub struct TxPath {
     /// One device period, in Dante samples.
     period: f64,
     lead: f64,
-    tx_latency: f64,
     resync_threshold: f64,
     /// Phase error averaged before the drift loop sees it (0 = off), for bursty sources.
     err_avg: f64,
@@ -216,7 +214,6 @@ impl TxPath {
             pending_alpha: t.period as f64 / t.dev_rate as f64 / 2.0,
             period: t.period as f64 / ratio,
             lead: t.tx_lead,
-            tx_latency: t.tx_latency,
             resync_threshold: t.resync_threshold,
             err_avg: 0.0,
             err_alpha: 0.0,
@@ -287,7 +284,7 @@ impl TxPath {
         }
         // Ring position the newest frame should land on: ahead of the transmitter's read
         // position by a period, the filter look-ahead, the capture queue and the lead.
-        let target = now - self.tx_latency + self.period + (self.interp.post() as f64 + self.pending_ref) / self.ratio + self.lead;
+        let target = now + self.period + (self.interp.post() as f64 + self.pending_ref) / self.ratio + self.lead;
         if !self.locked {
             self.x = (captured_end - 1 - self.interp.post() as i64) as f64;
             self.step = self.ratio * (1.0 - self.lp.correction());
@@ -361,7 +358,6 @@ mod tests {
             dev_rate,
             rx_margin: 0.0,
             tx_lead: 32.0,
-            tx_latency: 48.0,
             resync_threshold: 480.0,
         }
     }
@@ -401,9 +397,9 @@ mod tests {
             now += 32.0;
         }
         assert_eq!(mon.snapshot()["resyncs"], 0);
-        // The transmitter reads now - latency: that position must hold our audio.
+        // The transmitter reads now, and up to one packet (32) beyond: those must hold our audio.
         let mut out = [0i32; 2];
-        ring.read_frames_raw((now - 48.0) as i64, 1, &mut out);
+        ring.read_frames_raw(now as i64 + 24, 1, &mut out);
         assert_eq!(out, [1000 << 8, 1000 << 8]);
     }
 }

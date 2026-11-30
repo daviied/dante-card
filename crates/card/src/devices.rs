@@ -46,6 +46,9 @@ const RT_PRIORITY: u8 = 70;
 /// Spotify's loopback card (snd-aloop, id Loopback): PipeWire plays into device 0, we capture
 /// from device 1.
 pub const SPOTIFY_PCM: &str = "hw:Loopback,1,0";
+/// Spotify's audio is written this far ahead of the Dante transmitter: room for a 4 ms CPU
+/// stall, and latency does not matter for it.
+const SPOTIFY_LEAD_MS: f64 = 10.0;
 
 /// The ALSA side of one direction. A change reopens it (without touching Dante).
 #[derive(Clone, Debug)]
@@ -145,7 +148,7 @@ fn spotify_spec(cfg: &Config) -> Option<Spec> {
         kind: "spotify",
         dante: relaxed_dante_config(cfg, &s.name, "Spotify", PID_SPOTIFY, 0, 2),
         output: None,
-        input: Some(Endpoint { pcm: SPOTIFY_PCM.into(), usb_card: false, gate: None, period: 256, periods: 4, lead_ms: 5.0, bursty: false }),
+        input: Some(Endpoint { pcm: SPOTIFY_PCM.into(), usb_card: false, gate: None, period: 256, periods: 4, lead_ms: SPOTIFY_LEAD_MS, bursty: false }),
         mixer: false,
         level_db: 0.0,
     })
@@ -494,11 +497,9 @@ fn device_thread(shared: &Arc<Shared>, bw: f64) {
         if spec.mixer {
             let (s, mut media) = (shared.clone(), medias.remove(0));
             let (rx, tx) = (rx_ring.clone().unwrap(), tx_ring.clone().unwrap());
-            // Read before the call: a guard in the argument list would hold the lock while it runs.
-            let latency = d.latency_samples();
             threads.push(std::thread::spawn(move || {
                 dc_core::rt::set_realtime(RT_PRIORITY);
-                mixer::run(&s.mixer, &rx, &tx, &mut media, latency, &|| s.stopped());
+                mixer::run(&s.mixer, &rx, &tx, &mut media, &|| s.stopped());
             }));
         } else {
             if let (Some(_), Some(ring)) = (&spec.output, rx_ring.clone()) {
@@ -658,7 +659,6 @@ impl Output {
             loop_bw_hz: if ep.bursty { bw.min(BT_LOOP_BW_HZ) } else { bw },
             rx_margin: 0.0,
             tx_lead: 0.0,
-            tx_latency: 0.0,
             // Bluetooth takes audio in bursts, so only a large error means a real stall.
             resync_threshold: if ep.bursty { (dr / 4.0).max(4.0 * period_ref) } else { (dr / 100.0).max(4.0 * period_ref) },
         };
@@ -736,7 +736,6 @@ impl Input {
             dev_rate: rate,
             rx_margin: 0.0,
             tx_lead: DANTE_MAX_FRAMES_PER_PACKET + ep.lead_ms * dr / 1000.0,
-            tx_latency: d.latency_samples(),
             resync_threshold: (dr / 4.0).max(4.0 * period_ref),
         };
         let mut tx = TxPath::new(ring.clone(), stream.channels(), dir.mon.clone(), &tuning);

@@ -4,7 +4,8 @@
 //! sample whose presentation time is `start_time + p` (in samples of the PTP media clock).
 //! For RX, Inferno writes received packets into the ring ahead of time (by the Dante
 //! latency) and we read them. For TX, we write ahead and Inferno's transmitter reads
-//! position `now - start_time - tx_latency` when it builds packets.
+//! position `now - start_time` (up to one packet beyond) when it builds packets: this Inferno
+//! revision starts its transmitter with a send latency of 0, whatever TX_LATENCY_NS is.
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
