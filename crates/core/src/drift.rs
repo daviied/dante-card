@@ -70,7 +70,8 @@ impl DriftLoop {
             }
         }
         self.error_lp += self.alpha * (error - self.error_lp);
-        let unclamped = self.kp * self.error_lp + self.ki * (self.integral + self.error_lp * self.dt);
+        let unclamped =
+            self.kp * self.error_lp + self.ki * (self.integral + self.error_lp * self.dt);
         // Anti-windup: only integrate while the output is not saturated.
         if unclamped.abs() < self.limit {
             self.integral += self.error_lp * self.dt;
@@ -123,7 +124,11 @@ mod tests {
                     worst_late = worst_late.max(error.abs());
                 }
             }
-            assert!((lp.correction() * 1e6 - ppm).abs() < 20.0, "ppm {ppm}: got {}", lp.correction() * 1e6);
+            assert!(
+                (lp.correction() * 1e6 - ppm).abs() < 20.0,
+                "ppm {ppm}: got {}",
+                lp.correction() * 1e6
+            );
             assert!(worst_late < 1.0, "ppm {ppm}: phase error {worst_late}");
         }
     }

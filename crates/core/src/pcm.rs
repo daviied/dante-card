@@ -78,7 +78,10 @@ impl UsbStream {
             } else if probe.test_format(Format::S16LE).is_ok() {
                 SampleFormat::S16
             } else {
-                bail!("{} {what}: supports none of S32_LE, S24_3LE and S16_LE", cfg.device);
+                bail!(
+                    "{} {what}: supports none of S32_LE, S24_3LE and S16_LE",
+                    cfg.device
+                );
             }
         };
 
@@ -94,28 +97,40 @@ impl UsbStream {
             if cfg.nearest {
                 hwp.set_rate_near(cfg.rate, ValueOr::Nearest)?;
             } else {
-                hwp.set_rate(cfg.rate, ValueOr::Nearest)
-                    .with_context(|| format!("{} {what}: cannot run at {} Hz", cfg.device, cfg.rate))?;
+                hwp.set_rate(cfg.rate, ValueOr::Nearest).with_context(|| {
+                    format!("{} {what}: cannot run at {} Hz", cfg.device, cfg.rate)
+                })?;
             }
             // A Bluetooth stream (bluealsa) can report up to 10000 channels before it is set up;
             // it carries stereo.
-            let channels = if cfg.nearest { hwp.set_channels_near(2)? } else {
+            let channels = if cfg.nearest {
+                hwp.set_channels_near(2)?
+            } else {
                 let max = hwp.get_channels_max()?;
                 hwp.set_channels(max)?;
                 max
             };
             hwp.set_period_size_near(cfg.period as alsa::pcm::Frames, ValueOr::Nearest)?;
             hwp.set_periods_near(cfg.periods, ValueOr::Nearest)?;
-            pcm.hw_params(&hwp).with_context(|| format!("{} {what}: hardware parameters rejected", cfg.device))?;
+            pcm.hw_params(&hwp)
+                .with_context(|| format!("{} {what}: hardware parameters rejected", cfg.device))?;
             channels as usize
         };
 
         let (period, buffer, rate) = {
             let cur = pcm.hw_params_current()?;
-            (cur.get_period_size()? as usize, cur.get_buffer_size()? as usize, cur.get_rate()?)
+            (
+                cur.get_period_size()? as usize,
+                cur.get_buffer_size()? as usize,
+                cur.get_rate()?,
+            )
         };
         if rate != cfg.rate && !cfg.nearest {
-            bail!("{} {what}: card runs at {rate} Hz but {} Hz is configured", cfg.device, cfg.rate);
+            bail!(
+                "{} {what}: card runs at {rate} Hz but {} Hz is configured",
+                cfg.device,
+                cfg.rate
+            );
         }
 
         {
@@ -123,12 +138,24 @@ impl UsbStream {
             swp.set_avail_min(period as alsa::pcm::Frames)?;
             // Playback starts by itself once the buffer is pre-filled. When playback and capture
             // are linked this starts capture at the same instant.
-            swp.set_start_threshold(if playback { buffer as alsa::pcm::Frames } else { 1 })?;
+            swp.set_start_threshold(if playback {
+                buffer as alsa::pcm::Frames
+            } else {
+                1
+            })?;
             pcm.sw_params(&swp)?;
         }
 
         info!("{} {what}: {} channels, {format:?}, {rate} Hz, period {period}, buffer {buffer} frames", cfg.device, channels);
-        Ok(Self { pcm, channels, format, period, buffer, rate, bytes: Vec::new() })
+        Ok(Self {
+            pcm,
+            channels,
+            format,
+            period,
+            buffer,
+            rate,
+            bytes: Vec::new(),
+        })
     }
 
     pub fn channels(&self) -> usize {

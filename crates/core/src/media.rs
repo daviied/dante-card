@@ -11,7 +11,12 @@ pub struct MediaTime {
 
 impl MediaTime {
     pub fn new(receiver: RealTimeClockReceiver, rate: u32) -> Self {
-        Self { clock: MediaClock::new(false), receiver, rate: rate as i128, start_scaled: 0 }
+        Self {
+            clock: MediaClock::new(false),
+            receiver,
+            rate: rate as i128,
+            start_scaled: 0,
+        }
     }
 
     fn refresh(&mut self) {

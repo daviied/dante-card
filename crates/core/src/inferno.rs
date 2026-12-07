@@ -100,7 +100,10 @@ impl Inferno {
         let thread = std::thread::Builder::new()
             .name(format!("inferno-{}", cfg.process_id))
             .spawn(move || {
-                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("cannot create tokio runtime");
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("cannot create tokio runtime");
                 rt.block_on(async move {
                     let mut server = DeviceServer::start(settings).await;
                     info!(
@@ -109,12 +112,30 @@ impl Inferno {
                         server.self_info.rx_channels.len(),
                         server.self_info.tx_channels.len()
                     );
-                    let _ = clock_tx.send((0..clocks.max(1)).map(|_| server.get_realtime_clock_receiver()).collect::<Vec<_>>());
+                    let _ = clock_tx.send(
+                        (0..clocks.max(1))
+                            .map(|_| server.get_realtime_clock_receiver())
+                            .collect::<Vec<_>>(),
+                    );
                     if let Some(buffers) = rx_buffers {
-                        server.receive_to_external_buffer(buffers, rx_start_rx, Default::default(), None).await;
+                        server
+                            .receive_to_external_buffer(
+                                buffers,
+                                rx_start_rx,
+                                Default::default(),
+                                None,
+                            )
+                            .await;
                     }
                     if let Some(buffers) = tx_buffers {
-                        server.transmit_from_external_buffer(buffers, tx_start_rx, Default::default(), None).await;
+                        server
+                            .transmit_from_external_buffer(
+                                buffers,
+                                tx_start_rx,
+                                Default::default(),
+                                None,
+                            )
+                            .await;
                     }
                     let _ = shutdown_rx.await;
                     server.shutdown().await;
@@ -126,14 +147,23 @@ impl Inferno {
             .recv_timeout(Duration::from_secs(30))
             .map_err(|_| anyhow!("Inferno device server failed to start (is the network up?)"))?;
         Ok((
-            Self { thread: Some(thread), shutdown: Some(shutdown_tx), rx_start: Some(rx_start_tx), tx_start: Some(tx_start_tx), _rings: (rx, tx) },
+            Self {
+                thread: Some(thread),
+                shutdown: Some(shutdown_tx),
+                rx_start: Some(rx_start_tx),
+                tx_start: Some(tx_start_tx),
+                _rings: (rx, tx),
+            },
             clock,
         ))
     }
 
     /// Tells Inferno which media clock sample is ring position 0.
     pub fn set_start_time(&mut self, start: Clock) {
-        for sender in [self.rx_start.take(), self.tx_start.take()].into_iter().flatten() {
+        for sender in [self.rx_start.take(), self.tx_start.take()]
+            .into_iter()
+            .flatten()
+        {
             let _ = sender.send(start);
         }
     }
@@ -141,7 +171,12 @@ impl Inferno {
     /// Waits for the PTP clock, then starts the flows at the current media time and returns
     /// that start (give it to the other `MediaTime`s with `set_start`). None if `stop` turned
     /// true first.
-    pub fn wait_and_start(&mut self, media: &mut MediaTime, stop: &dyn Fn() -> bool, name: &str) -> Option<u64> {
+    pub fn wait_and_start(
+        &mut self,
+        media: &mut MediaTime,
+        stop: &dyn Fn() -> bool,
+        name: &str,
+    ) -> Option<u64> {
         let mut hint = Instant::now() + Duration::from_secs(10);
         while !stop() {
             if let Some(start) = media.now_samples() {

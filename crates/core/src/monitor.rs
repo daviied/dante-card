@@ -96,7 +96,10 @@ impl Peaks {
 
     /// dBFS per channel since the last call.
     pub fn take_db(&self) -> Vec<f64> {
-        self.0.iter().map(|p| peak_db(p.swap(0, Ordering::Relaxed))).collect()
+        self.0
+            .iter()
+            .map(|p| peak_db(p.swap(0, Ordering::Relaxed)))
+            .collect()
     }
 }
 

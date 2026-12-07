@@ -43,7 +43,11 @@ impl Tuning {
     }
 
     fn drift_loop(&self) -> DriftLoop {
-        DriftLoop::new(self.ref_rate as f64, self.period as f64 / self.dev_rate as f64, self.loop_bw_hz)
+        DriftLoop::new(
+            self.ref_rate as f64,
+            self.period as f64 / self.dev_rate as f64,
+            self.loop_bw_hz,
+        )
     }
 }
 
@@ -71,7 +75,12 @@ pub struct RxPath {
 }
 
 impl RxPath {
-    pub fn new(ring: Arc<SharedRing>, dev_channels: usize, mon: Arc<PathMonitor>, t: &Tuning) -> Self {
+    pub fn new(
+        ring: Arc<SharedRing>,
+        dev_channels: usize,
+        mon: Arc<PathMonitor>,
+        t: &Tuning,
+    ) -> Self {
         let ratio = t.ratio();
         let interp = Interpolator::with_ratio(t.taps, ratio);
         let ring_ch = ring.channels();
@@ -117,7 +126,8 @@ impl RxPath {
             self.delay_ref += self.delay_alpha * (delay - self.delay_ref);
         }
         // Everything read this period (n frames plus the filter's look-ahead) must be final.
-        let target_head = now - ((self.delay_ref + n as f64) * self.ratio + self.interp.post() as f64 + self.margin);
+        let target_head = now
+            - ((self.delay_ref + n as f64) * self.ratio + self.interp.post() as f64 + self.margin);
         if !self.locked {
             self.step = self.ratio * (1.0 + self.lp.correction());
             self.pos = target_head + self.step * delay;
@@ -134,11 +144,13 @@ impl RxPath {
             err = 0.0;
         }
         self.step = self.ratio * (1.0 + self.lp.update(err));
-        self.mon.update(self.lp.correction(), self.lp.filtered_error(), err.abs());
+        self.mon
+            .update(self.lp.correction(), self.lp.filtered_error(), err.abs());
 
         let ch = self.ring.channels();
         let first = self.pos.floor() as i64 - self.interp.pre() as i64;
-        let last = (self.pos + (n - 1) as f64 * self.step).floor() as i64 + self.interp.post() as i64;
+        let last =
+            (self.pos + (n - 1) as f64 * self.step).floor() as i64 + self.interp.post() as i64;
         let count = (last - first + 1) as usize;
         if count * ch > self.input.len() {
             self.input.resize(count * ch, 0.0);
@@ -194,7 +206,12 @@ pub struct TxPath {
 }
 
 impl TxPath {
-    pub fn new(ring: Arc<SharedRing>, dev_channels: usize, mon: Arc<PathMonitor>, t: &Tuning) -> Self {
+    pub fn new(
+        ring: Arc<SharedRing>,
+        dev_channels: usize,
+        mon: Arc<PathMonitor>,
+        t: &Tuning,
+    ) -> Self {
         let ratio = 1.0 / t.ratio();
         let interp = Interpolator::with_ratio(t.taps, ratio);
         let ring_ch = ring.channels();
@@ -231,7 +248,11 @@ impl TxPath {
     /// Averages the phase error over about `seconds` before the drift loop sees it. A
     /// Bluetooth phone delivers in packets up to ~35 ms apart.
     pub fn smooth_error(&mut self, seconds: f64) {
-        self.err_alpha = if seconds > 0.0 { (self.period_s / seconds).min(1.0) } else { 0.0 };
+        self.err_alpha = if seconds > 0.0 {
+            (self.period_s / seconds).min(1.0)
+        } else {
+            0.0
+        };
     }
 
     fn reset_history(&mut self, next: i64) {
@@ -284,7 +305,10 @@ impl TxPath {
         }
         // Ring position the newest frame should land on: ahead of the transmitter's read
         // position by a period, the filter look-ahead, the capture queue and the lead.
-        let target = now + self.period + (self.interp.post() as f64 + self.pending_ref) / self.ratio + self.lead;
+        let target = now
+            + self.period
+            + (self.interp.post() as f64 + self.pending_ref) / self.ratio
+            + self.lead;
         if !self.locked {
             self.x = (captured_end - 1 - self.interp.post() as i64) as f64;
             self.step = self.ratio * (1.0 - self.lp.correction());
@@ -311,12 +335,14 @@ impl TxPath {
         };
         // Behind (err > 0): emit more output per input.
         self.step = self.ratio * (1.0 - self.lp.update(loop_err));
-        self.mon.update(self.lp.correction(), self.lp.filtered_error(), err.abs());
+        self.mon
+            .update(self.lp.correction(), self.lp.filtered_error(), err.abs());
 
         let post = self.interp.post() as i64;
         while self.x.floor() as i64 + post < captured_end {
             let rel = self.x - self.hist_base as f64;
-            self.interp.interpolate(&self.hist, ch, rel, &mut self.frame);
+            self.interp
+                .interpolate(&self.hist, ch, rel, &mut self.frame);
             for (d, s) in self.sample_frame.iter_mut().zip(&self.frame) {
                 *d = to_sample(*s);
             }
@@ -382,7 +408,11 @@ mod tests {
         }
         let snap = mon.snapshot();
         assert_eq!(snap["resyncs"], 0);
-        assert!((mon.ppm() - (-80.0)).abs() < 5.0 && (mon.ppm()).abs() > 70.0, "ppm {}", mon.ppm());
+        assert!(
+            (mon.ppm() - (-80.0)).abs() < 5.0 && (mon.ppm()).abs() > 70.0,
+            "ppm {}",
+            mon.ppm()
+        );
     }
 
     #[test]

@@ -34,7 +34,10 @@ impl Interpolator {
     /// `ratio` is input frames per output frame (nominal). Above 1 the kernel becomes an
     /// anti-aliasing low-pass at the output's Nyquist frequency.
     pub fn with_ratio(taps: usize, ratio: f64) -> Self {
-        assert!(taps >= 4 && taps % 2 == 0, "taps must be an even number >= 4");
+        assert!(
+            taps >= 4 && taps % 2 == 0,
+            "taps must be an even number >= 4"
+        );
         // Kaiser beta picked per length to minimise the worst-case passband error to 20 kHz.
         let beta = (taps as f64 / 4.0).clamp(3.0, 10.0);
         let stretch = ratio.max(1.0);
@@ -62,7 +65,11 @@ impl Interpolator {
             let sum: f64 = row.iter().sum();
             table.extend(row.iter().map(|c| (c / sum) as f32));
         }
-        Self { taps, table, coefs: vec![0.0; taps] }
+        Self {
+            taps,
+            table,
+            coefs: vec![0.0; taps],
+        }
     }
 
     pub fn taps(&self) -> usize {
@@ -133,11 +140,18 @@ mod tests {
     #[test]
     fn integer_positions_are_transparent() {
         let mut interp = Interpolator::new(32);
-        let input: Vec<f32> = (0..64).map(|i| ((i * 7919) % 1000) as f32 - 500.0).collect();
+        let input: Vec<f32> = (0..64)
+            .map(|i| ((i * 7919) % 1000) as f32 - 500.0)
+            .collect();
         let mut out = [0.0f32];
         for i in interp.pre()..64 - interp.post() {
             interp.interpolate(&input, 1, i as f64, &mut out);
-            assert!((out[0] - input[i]).abs() < 1e-3, "position {i}: {} vs {}", out[0], input[i]);
+            assert!(
+                (out[0] - input[i]).abs() < 1e-3,
+                "position {i}: {} vs {}",
+                out[0],
+                input[i]
+            );
         }
     }
 
@@ -160,7 +174,11 @@ mod tests {
         assert_eq!(interp.taps(), 64);
         let amp = 1.0e6;
         let tone = |f_hz: f64| -> Vec<f32> {
-            (0..1024).map(|n| (amp * (2.0 * std::f64::consts::PI * f_hz / 96_000.0 * n as f64).sin()) as f32).collect()
+            (0..1024)
+                .map(|n| {
+                    (amp * (2.0 * std::f64::consts::PI * f_hz / 96_000.0 * n as f64).sin()) as f32
+                })
+                .collect()
         };
         let run = |interp: &mut Interpolator, input: &[f32], want: &dyn Fn(f64) -> f64| -> f64 {
             let (mut worst, mut x) = (0.0f64, 100.0);
@@ -174,7 +192,9 @@ mod tests {
             20.0 * (worst / amp).log10()
         };
         let pass = tone(15_000.0);
-        let err = run(&mut interp, &pass, &|x| amp * (2.0 * std::f64::consts::PI * 15_000.0 / 96_000.0 * x).sin());
+        let err = run(&mut interp, &pass, &|x| {
+            amp * (2.0 * std::f64::consts::PI * 15_000.0 / 96_000.0 * x).sin()
+        });
         assert!(err < -70.0, "15 kHz passband error {err:.1} dB");
         // 36 kHz would alias to 12 kHz at 48 kHz.
         let stop = tone(36_000.0);
@@ -201,7 +221,9 @@ mod tests {
             while x < 190.0 {
                 interp.interpolate(&input, channels, x, &mut out);
                 let want = amp * (2.0 * std::f64::consts::PI * f * x).sin();
-                worst = worst.max((out[0] as f64 - want).abs()).max((out[1] as f64 + want).abs());
+                worst = worst
+                    .max((out[0] as f64 - want).abs())
+                    .max((out[1] as f64 + want).abs());
                 x += 0.371;
             }
             let err_db = 20.0 * (worst / amp).log10();

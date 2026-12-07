@@ -15,7 +15,13 @@ struct Coef {
     a2: f64,
 }
 
-const FLAT: Coef = Coef { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0 };
+const FLAT: Coef = Coef {
+    b0: 1.0,
+    b1: 0.0,
+    b2: 0.0,
+    a1: 0.0,
+    a2: 0.0,
+};
 
 fn peaking(rate: f64, freq: f64, q: f64, db: f64) -> Coef {
     if db == 0.0 {
@@ -25,7 +31,13 @@ fn peaking(rate: f64, freq: f64, q: f64, db: f64) -> Coef {
     let (s, c) = (2.0 * PI * freq.min(rate * 0.45) / rate).sin_cos();
     let alpha = s / (2.0 * q);
     let a0 = 1.0 + alpha / a;
-    Coef { b0: (1.0 + alpha * a) / a0, b1: -2.0 * c / a0, b2: (1.0 - alpha * a) / a0, a1: -2.0 * c / a0, a2: (1.0 - alpha / a) / a0 }
+    Coef {
+        b0: (1.0 + alpha * a) / a0,
+        b1: -2.0 * c / a0,
+        b2: (1.0 - alpha * a) / a0,
+        a1: -2.0 * c / a0,
+        a2: (1.0 - alpha / a) / a0,
+    }
 }
 
 pub struct GraphicEq {
@@ -86,7 +98,11 @@ impl GraphicEq {
         if !want && !self.active {
             for ch in 0..2 {
                 let x1 = buf[2 * (frames - 1) + ch] as f64;
-                let x2 = if frames > 1 { buf[2 * (frames - 2) + ch] as f64 } else { self.last[ch][0] };
+                let x2 = if frames > 1 {
+                    buf[2 * (frames - 2) + ch] as f64
+                } else {
+                    self.last[ch][0]
+                };
                 self.last[ch] = [x1, x2];
             }
             return;
@@ -136,10 +152,12 @@ mod tests {
     /// Gain in dB of a sine at `freq` after the EQ settles.
     fn gain_at(eq: &mut GraphicEq, freq: f64) -> f64 {
         let n = 48_000;
-        let mut buf: Vec<f32> = (0..n).flat_map(|i| {
-            let v = (2.0 * PI * freq * i as f64 / 48_000.0).sin() as f32;
-            [v, v]
-        }).collect();
+        let mut buf: Vec<f32> = (0..n)
+            .flat_map(|i| {
+                let v = (2.0 * PI * freq * i as f64 / 48_000.0).sin() as f32;
+                [v, v]
+            })
+            .collect();
         for block in buf.chunks_mut(96) {
             eq.process(block);
         }
@@ -156,10 +174,22 @@ mod tests {
         g[12] = 12.0;
         g[4] = -12.0;
         eq.set(true, &g);
-        assert!((gain_at(&mut eq, freqs[12]) - 12.0).abs() < 0.5, "{}", gain_at(&mut eq, freqs[12]));
-        assert!((gain_at(&mut eq, freqs[4]) + 12.0).abs() < 0.5, "{}", gain_at(&mut eq, freqs[4]));
+        assert!(
+            (gain_at(&mut eq, freqs[12]) - 12.0).abs() < 0.5,
+            "{}",
+            gain_at(&mut eq, freqs[12])
+        );
+        assert!(
+            (gain_at(&mut eq, freqs[4]) + 12.0).abs() < 0.5,
+            "{}",
+            gain_at(&mut eq, freqs[4])
+        );
         // Four bands away: little change.
-        assert!(gain_at(&mut eq, freqs[16]).abs() < 1.0, "{}", gain_at(&mut eq, freqs[16]));
+        assert!(
+            gain_at(&mut eq, freqs[16]).abs() < 1.0,
+            "{}",
+            gain_at(&mut eq, freqs[16])
+        );
         // Off: the input again.
         eq.set(false, &g);
         assert!(gain_at(&mut eq, freqs[12]).abs() < 1e-6);
@@ -170,17 +200,23 @@ mod tests {
         let mut eq = GraphicEq::new(48_000);
         let mut g = [0.0; EQ_BANDS];
         g[0] = 6.0;
-        let mut buf: Vec<f32> = (0..9600).flat_map(|i| {
-            let v = (2.0 * PI * 1000.0 * i as f64 / 48_000.0).sin() as f32;
-            [v, v]
-        }).collect();
+        let mut buf: Vec<f32> = (0..9600)
+            .flat_map(|i| {
+                let v = (2.0 * PI * 1000.0 * i as f64 / 48_000.0).sin() as f32;
+                [v, v]
+            })
+            .collect();
         for (k, block) in buf.chunks_mut(96).enumerate() {
             if k == 50 {
                 eq.set(true, &g);
             }
             eq.process(block);
         }
-        let step = buf.windows(3).step_by(2).map(|w| (w[2] - w[0]).abs()).fold(0f32, f32::max);
+        let step = buf
+            .windows(3)
+            .step_by(2)
+            .map(|w| (w[2] - w[0]).abs())
+            .fold(0f32, f32::max);
         // A 1 kHz full-scale sine moves at most 0.131 per sample.
         assert!(step < 0.15, "{step}");
     }

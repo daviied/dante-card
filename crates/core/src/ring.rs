@@ -23,10 +23,20 @@ pub struct SharedRing {
 
 impl SharedRing {
     pub fn new(frames: usize, channels: usize) -> Arc<Self> {
-        assert!(frames.is_power_of_two(), "ring length must be a power of two");
+        assert!(
+            frames.is_power_of_two(),
+            "ring length must be a power of two"
+        );
         assert!(channels > 0);
-        let data = (0..frames * channels).map(|_| AtomicSample::new(0)).collect();
-        Arc::new(Self { data, frames, channels, valid: Arc::new(RwLock::new(true)) })
+        let data = (0..frames * channels)
+            .map(|_| AtomicSample::new(0))
+            .collect();
+        Arc::new(Self {
+            data,
+            frames,
+            channels,
+            valid: Arc::new(RwLock::new(true)),
+        })
     }
 
     pub fn channels(&self) -> usize {

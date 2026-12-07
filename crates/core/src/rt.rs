@@ -5,7 +5,10 @@ pub fn lock_memory() {
     #[cfg(unix)]
     unsafe {
         if libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE) != 0 {
-            log::warn!("cannot lock memory ({}); audio may glitch under memory pressure", std::io::Error::last_os_error());
+            log::warn!(
+                "cannot lock memory ({}); audio may glitch under memory pressure",
+                std::io::Error::last_os_error()
+            );
         }
     }
 }
@@ -24,7 +27,10 @@ pub fn pin_to_core(core: usize) {
         let mut set: libc::cpu_set_t = std::mem::zeroed();
         libc::CPU_SET(core, &mut set);
         if libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set) != 0 {
-            log::warn!("cannot pin to core {core} ({})", std::io::Error::last_os_error());
+            log::warn!(
+                "cannot pin to core {core} ({})",
+                std::io::Error::last_os_error()
+            );
         }
     }
     #[cfg(not(target_os = "linux"))]
